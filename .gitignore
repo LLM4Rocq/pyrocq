@@ -10,3 +10,5 @@ __pycache__/
 *.glob
 .*.aux
 .vscode/
+.switches/
+_build-*/

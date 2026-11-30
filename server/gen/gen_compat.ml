@@ -1,0 +1,104 @@
+(* Emits [compat.ml] for the rocq-runtime this is linked against: one
+   interface over the parts of the Rocq API that changed between the
+   supported versions, so the rest of the server is version-independent.
+
+   Interface of the generated module:
+   - [of_parser name f]: a grammar entry running [f kw strm] (which never fails)
+   - [lstream_next kw strm]: the next token, None at the end of the stream
+   - [timeout secs f]: [Some (f ())], or None when [secs] elapsed
+   - [named_hyps sigma env]: the hypotheses of [env], compacted as Rocq
+     displays them: (names, body, type), most recent first
+   - [abbreviation_name e]: the name an abbreviation ("Notation f := ...")
+     declares, when [e] is one
+   - [vo_path ~implicit ~unix_path ~coq_path]: a recursive load path entry *)
+
+let major, minor =
+  try Scanf.sscanf Coq_config.version "%d.%d" (fun a b -> (a, b))
+  with _ -> (max_int, 0) (* unparsable (a dev build): assume the newest *)
+
+let since v = (major, minor) >= v
+
+let () =
+  Printf.printf "(* Generated for rocq-runtime %s by gen/gen_compat.ml. *)\n\n"
+    Coq_config.version;
+
+  (* Custom grammar entries return a result, and LStream.next an option. *)
+  if since (9, 2) then
+    print_string
+      {|let of_parser name f =
+  Procq.Entry.of_parser name { parser_fun = (fun kw strm -> Ok (f kw strm)) }
+
+let lstream_next kw strm = Gramlib.LStream.next kw strm
+|}
+  else
+    print_string
+      {|let of_parser name f = Procq.Entry.of_parser name { parser_fun = f }
+
+let lstream_next kw strm =
+  try Some (Gramlib.LStream.next kw strm) with Gramlib.Stream.Failure -> None
+|};
+
+  (* Control.timeout returns a result instead of an option. *)
+  if since (9, 2) then
+    print_string
+      {|
+let timeout secs f =
+  match Control.timeout secs f () with Ok v -> Some v | Error _ -> None
+|}
+  else print_string {|
+let timeout secs f = Control.timeout secs f ()
+|};
+
+  (* Compacted hypotheses moved from Termops/Context to Ppconstr. *)
+  if since (9, 3) then
+    print_string
+      {|
+let named_hyps sigma env =
+  List.map
+    (fun d ->
+       let ids, body, ty = Ppconstr.CompactedDecl.to_tuple d in
+       (List.map (fun id -> id.Context.binder_name) ids, body, ty))
+    (Ppconstr.compact_named_context sigma (Environ.named_context_val env))
+|}
+  else
+    print_string
+      {|
+let named_hyps sigma env =
+  List.map
+    (function
+      | Context.Compacted.Declaration.LocalAssum (ids, ty) ->
+        (List.map (fun id -> id.Context.binder_name) ids, None, ty)
+      | Context.Compacted.Declaration.LocalDef (ids, b, ty) ->
+        (List.map (fun id -> id.Context.binder_name) ids, Some b, ty))
+    (Termops.compact_named_context sigma (EConstr.named_context env))
+|};
+
+  (* VernacSyntacticDefinition became VernacAbbreviation, with a location. *)
+  if since (9, 2) then
+    print_string
+      {|
+let abbreviation_name : Vernacexpr.synpure_vernac_expr -> Names.lident option = function
+  | VernacAbbreviation (lid, _, _, _) -> Some lid
+  | _ -> None
+|}
+  else
+    print_string
+      {|
+let abbreviation_name : Vernacexpr.synpure_vernac_expr -> Names.lident option = function
+  | VernacSyntacticDefinition (lid, _, _) -> Some lid
+  | _ -> None
+|};
+
+  (* Load path entries gained an [installed] flag. *)
+  if since (9, 1) then
+    print_string
+      {|
+let vo_path ~implicit ~unix_path ~coq_path : Loadpath.vo_path =
+  { implicit; unix_path; coq_path; recursive = true; installed = false }
+|}
+  else
+    print_string
+      {|
+let vo_path ~implicit ~unix_path ~coq_path : Loadpath.vo_path =
+  { implicit; unix_path; coq_path; recursive = true }
+|}

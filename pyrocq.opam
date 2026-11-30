@@ -10,7 +10,7 @@ bug-reports: "https://github.com/LLM4Rocq/pyrocq/issues"
 depends: [
   "ocaml" {>= "5.0"}
   "dune" {>= "3.13" & >= "3.13"}
-  "rocq-runtime" {>= "9.3"}
+  "rocq-runtime" {>= "9.0"}
   "yojson"
   "atdgen"
   "atdgen-runtime" {>= "2.0"}

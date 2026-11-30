@@ -22,7 +22,7 @@
   (dune
    (>= 3.13))
   (rocq-runtime
-   (>= 9.3))
+   (>= 9.0))
   yojson
   atdgen
   (atdgen-runtime

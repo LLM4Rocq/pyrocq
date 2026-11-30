@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: test (Rocq ${{ matrix.rocq }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    # The Rocq development version may break at any time: report, don't block.
+    continue-on-error: ${{ matrix.rocq == 'dev' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        rocq: ["9.0.1", "9.1.1", "9.2.0", "9.3.0", "dev"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: "5.3"
+          dune-cache: true
+
+      - name: Add the Rocq development repository
+        if: matrix.rocq == 'dev'
+        run: opam repo add rocq-core-dev https://rocq-prover.org/opam/core-dev
+
+      - name: Install Rocq ${{ matrix.rocq }} and dependencies
+        # Install the matrix version first: with --deps-only, an explicit
+        # rocq-runtime.X atom would only request X's dependencies.
+        run: |
+          opam install --yes rocq-runtime.${{ matrix.rocq }} rocq-core.${{ matrix.rocq }}
+          opam install --yes . --deps-only --with-test
+          opam install --yes rocq-stdlib
+
+      - name: Check the Rocq version
+        if: matrix.rocq != 'dev'
+        run: |
+          v=$(OPAMCOLOR=never opam show rocq-runtime --field=installed-version)
+          echo "rocq-runtime $v"
+          test "$v" = "${{ matrix.rocq }}"
+
+      - name: Build
+        run: opam exec -- dune build
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Test suite
+        run: |
+          uv sync --dev
+          opam exec -- uv run pytest -v
+
+  protocol:
+    name: protocol.py is up to date
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: "5.3"
+      - name: Regenerate protocol.py from protocol.atd
+        run: |
+          opam install --yes atdpy.4.2.0  # the version that generated the committed file
+          opam exec -- atdpy --version
+          cp protocol.atd python/pyrocq/protocol.atd
+          (cd python/pyrocq && opam exec -- atdpy protocol.atd && rm protocol.atd)
+      - name: Check that the committed file matches
+        run: git diff --exit-code python/pyrocq/protocol.py

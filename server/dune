@@ -37,3 +37,10 @@
  (deps protocol.atd)
  (action
   (run atdgen -j %{deps})))
+
+(rule
+ (target compat.ml)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:gen/gen_compat.exe}))))

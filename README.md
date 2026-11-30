@@ -1,7 +1,7 @@
 # Pyrocq
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg?style=for-the-badge)](https://www.python.org/downloads/)
-[![Rocq 9.3](https://img.shields.io/badge/rocq-9.3-blue.svg?style=for-the-badge)](https://rocq-prover.org/)
+[![Rocq 9.0–9.3](https://img.shields.io/badge/rocq-9.0--9.3-blue.svg?style=for-the-badge)](https://rocq-prover.org/)
 
 Pyrocq is a Python API for lightweight communication with the [Rocq](https://rocq-prover.org/) proof assistant via `pyrocq-server`, a light document manager built directly on the Rocq API.
 
@@ -18,7 +18,7 @@ Pyrocq covers what [rocq-mcp](https://github.com/LLM4Rocq/rocq-mcp) needs from [
 
 ## Installation
 
-First, install `pyrocq-server` (requires Rocq 9.3 or later). The easiest way is to use the [opam](https://opam.ocaml.org/) package manager to manage ocaml and rocq dependencies.
+First, install `pyrocq-server` (requires Rocq 9.0 or later). The easiest way is to use the [opam](https://opam.ocaml.org/) package manager to manage ocaml and rocq dependencies.
 
 ```bash
 opam pin add pyrocq https://github.com/llm4rocq/pyrocq.git

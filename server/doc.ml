@@ -276,8 +276,10 @@ let toc_of_sentence s =
        let s' = ntn.ntn_decl_string in
        [ { name = s'.CAst.v; name_range = range_of_loc s'.CAst.loc; range;
            detail = (if infix then "Infix" else "Notation"); kind = 25; children = [] } ]
-     | VernacSynPure (VernacAbbreviation (lid, _, _, _)) ->
-       [ elem ~range ~detail:"Notation" ~kind:25 lid ]
+     | VernacSynPure e -> (
+       match Compat.abbreviation_name e with
+       | Some lid -> [ elem ~range ~detail:"Notation" ~kind:25 lid ]
+       | None -> [])
      | _ -> [])
 
 (* coq-lsp's shape: every name (constructors included) mapped to the

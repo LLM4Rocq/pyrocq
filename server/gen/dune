@@ -1,0 +1,5 @@
+; Generates compat.ml (see gen_compat.ml) for the installed rocq-runtime.
+
+(executable
+ (name gen_compat)
+ (libraries rocq-runtime.config))

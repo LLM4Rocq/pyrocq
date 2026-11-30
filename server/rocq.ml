@@ -97,9 +97,8 @@ let activate ws =
     List.iter
       (fun (x : Coqargs.vo_path) ->
          Loadpath.add_vo_path
-           { implicit = x.implicit; unix_path = x.unix_path;
-             coq_path = Libnames.dirpath_of_string x.rocq_path; recursive = true;
-             installed = false })
+           (Compat.vo_path ~implicit:x.implicit ~unix_path:x.unix_path
+              ~coq_path:(Libnames.dirpath_of_string x.rocq_path)))
       ws.opts.pre.vo_includes;
     active := Some ws
 
@@ -162,22 +161,20 @@ let proof_open (st : Vernacstate.t) = st.interp.lemmas <> None
 
 (* Location of the next token, without consuming it. *)
 let next_token_loc =
-  Procq.Entry.of_parser "pyrocq.next_token"
-    { parser_fun =
-        (fun kw strm ->
-           ignore (Gramlib.LStream.peek kw strm);
-           Ok (Gramlib.LStream.get_loc (Gramlib.LStream.count strm) strm)) }
+  Compat.of_parser "pyrocq.next_token" (fun kw strm ->
+      ignore (Gramlib.LStream.peek kw strm);
+      Gramlib.LStream.get_loc (Gramlib.LStream.count strm) strm)
 
 (* Consume tokens up to the next sentence terminator; true at end of input.
    This is Coqloop.parse_to_dot, which the runtime does not export. *)
 let skip_to_dot =
   let rec dot kw strm =
-    match Gramlib.LStream.next kw strm with
-    | Some (Tok.KEYWORD ("." | "...")) -> Ok false
-    | Some Tok.EOI | None -> Ok true
+    match Compat.lstream_next kw strm with
+    | Some (Tok.KEYWORD ("." | "...")) -> false
+    | Some Tok.EOI | None -> true
     | Some _ -> dot kw strm
   in
-  Procq.Entry.of_parser "pyrocq.skip_to_dot" { parser_fun = dot }
+  Compat.of_parser "pyrocq.skip_to_dot" dot
 
 type parsed =
   | Sentence of Loc.t * V.vernac_control
@@ -266,12 +263,12 @@ let guarded ?timeout f =
   in
   let timed () =
     match timeout with
-    | None -> Ok (task ())
-    | Some t -> Control.timeout t task ()
+    | None -> Some (task ())
+    | Some t -> Compat.timeout t task
   in
   match Memprof_limits.limit_global_memory timed with
-  | Ok (Ok r) -> r
-  | Ok (Error _) -> Error (Exninfo.capture (Timed_out (Stdlib.Option.get timeout)))
+  | Ok (Some r) -> r
+  | Ok None -> Error (Exninfo.capture (Timed_out (Stdlib.Option.get timeout)))
   | Error _ -> Error (Exninfo.capture Out_of_memory)
   | exception e -> Error (Exninfo.capture e)
 
@@ -322,13 +319,12 @@ type goals = {
 let goal sigma g =
   let info = Evd.find_undefined sigma g in
   let env = Evd.evar_filtered_env (Global.env ()) info in
-  let hyp d =
-    let ids, body, ty = Ppconstr.CompactedDecl.to_tuple d in
-    { names = List.map (fun id -> Names.Id.to_string id.Context.binder_name) ids;
+  let hyp (ids, body, ty) =
+    { names = List.map Names.Id.to_string ids;
       ty = pp_to_string (Printer.pr_letype_env env sigma ty);
       def = Option.map (fun b -> pp_to_string (Printer.pr_leconstr_env ~inctx:true env sigma b)) body }
   in
-  let hyps = Ppconstr.compact_named_context sigma (Environ.named_context_val env) in
+  let hyps = Compat.named_hyps sigma env in
   { hyps = List.rev_map hyp hyps;
     concl =
       pp_to_string
