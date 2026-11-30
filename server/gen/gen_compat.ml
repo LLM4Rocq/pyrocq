@@ -10,7 +10,9 @@
      displays them: (names, body, type), most recent first
    - [abbreviation_name e]: the name an abbreviation ("Notation f := ...")
      declares, when [e] is one
-   - [vo_path ~implicit ~unix_path ~coq_path]: a recursive load path entry *)
+   - [vo_path ~implicit ~unix_path ~coq_path]: a recursive load path entry
+   - [silenced_warnings]: warnings coq-lsp's petanque never reported, turned
+     off in every document so clients see the same feedback across versions *)
 
 let major, minor =
   try Scanf.sscanf Coq_config.version "%d.%d" (fun a b -> (a, b))
@@ -101,4 +103,13 @@ let vo_path ~implicit ~unix_path ~coq_path : Loadpath.vo_path =
       {|
 let vo_path ~implicit ~unix_path ~coq_path : Loadpath.vo_path =
   { implicit; unix_path; coq_path; recursive = true }
+|};
+
+  (* 9.3 warns when a proof does not start with "Proof." -- every proof run
+     from a state returned by [start]. *)
+  if since (9, 3) then print_string {|
+let silenced_warnings = [ "missing-proof-command" ]
+|}
+  else print_string {|
+let silenced_warnings = []
 |}

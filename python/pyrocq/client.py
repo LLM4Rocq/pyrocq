@@ -5,8 +5,8 @@ parameter and result types are those of :mod:`pyrocq.protocol`, generated
 from ``protocol.atd`` (see :mod:`pyrocq.routes`).
 
 One server serves any number of workspaces (see :meth:`Pyrocq.set_workspace`).
-If the server dies, the next request starts a new one; states of the dead
-server are then refused.
+If the server dies, requests raise SERVER_DIED until :meth:`Pyrocq.connect`
+starts a new one; states of the dead server are then refused.
 """
 
 from __future__ import annotations
@@ -95,6 +95,9 @@ class Pyrocq:
     # -- process -----------------------------------------------------------
 
     def connect(self) -> None:
+        """Start the server, unless it is running.  After the server died,
+        this is the only way to start a new one: the client never restarts
+        it implicitly.  States of the previous server are then refused."""
         if self.process is not None and self.process.poll() is None:
             return
         cmd = [self.server or find_server()]
@@ -156,7 +159,7 @@ class Pyrocq:
     ) -> Any:
         """Send one request with JSON *params*; return the JSON result
         (raises :class:`RocqError`)."""
-        self.connect()
+        self._require_server()
         assert self.process and self.process.stdin
         self._id += 1
         msg = {
@@ -192,9 +195,22 @@ class Pyrocq:
         state.generation = self.generation
         return state
 
+    def _require_server(self) -> None:
+        """Start the server on first use; raise SERVER_DIED when it exited
+        or was closed (see :meth:`connect`)."""
+        if self.process is None and self.generation == 0:
+            self.connect()
+        elif self.process is None or self.process.poll() is not None:
+            raise RocqError(
+                SERVER_DIED,
+                "pyrocq-server is not running (it exited or was closed); "
+                "call connect() to start a new one",
+            )
+
     def _st(self, state: State) -> int:
         """The server id of *state*; states of an earlier server are refused
         (their ids would name unrelated states of the new one)."""
+        self._require_server()
         if state.generation != self.generation:
             raise RocqError(
                 UNKNOWN_STATE,
@@ -217,8 +233,8 @@ class Pyrocq:
         *dir* (and for files outside every workspace set so far).  States of
         other workspaces stay valid."""
         self.workspace = str(Path(dir).resolve())
-        if self.process is None or self.process.poll() is not None:
-            self.connect()  # starts the server with --workspace
+        if self.process is None and self.generation == 0:
+            self.connect()  # first use: start the server with --workspace
         else:
             self.call(Method.SET_WORKSPACE, SetWorkspaceParams(dir=self.workspace))
 

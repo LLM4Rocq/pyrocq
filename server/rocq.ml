@@ -129,6 +129,9 @@ let document_root ws file =
   activate ws;
   Coqinit.start_library ~intern:Vernacinterp.fs_intern ~top:(library_name ws file)
     (Coqargs.injection_commands ws.opts);
+  if Compat.silenced_warnings <> [] then
+    CWarnings.set_flags
+      (String.concat "," (CWarnings.get_flags () :: List.map (( ^ ) "-") Compat.silenced_warnings));
   Vernacstate.freeze_full_state ()
 
 (* ------------------------------------------------------------------------ *)
@@ -277,7 +280,7 @@ let guarded ?timeout f =
 let exec ?timeout st vc =
   collected := [];
   Flags.quiet := true;
-  let run () = Vernacinterp.interp ~intern:Vernacinterp.fs_intern ~verbosely:false ~st vc in
+  let run () = Vernacinterp.interp ~intern:Vernacinterp.fs_intern ~verbosely:true ~st vc in
   let r =
     match refusal vc with
     | Some reason -> Error (Exninfo.capture (Refused reason))

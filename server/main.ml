@@ -307,7 +307,13 @@ let () =
   let ws = ref None in
   Arg.parse
     [ ( "--workspace", Arg.String (fun d -> ws := Some d),
-        "DIR workspace (load path from its _RocqProject/_CoqProject)" ) ]
+        "DIR workspace (load path from its _RocqProject/_CoqProject)" );
+      ( "--version",
+        Arg.Unit
+          (fun () ->
+             send (Printf.sprintf "pyrocq-server %s (Rocq %s)" version Coq_config.version);
+             exit 0),
+        " print the versions of pyrocq-server and Rocq, and exit" ) ]
     (fun a -> raise (Arg.Bad ("unexpected argument " ^ a)))
     "pyrocq-server [--workspace DIR]";
   List.iter

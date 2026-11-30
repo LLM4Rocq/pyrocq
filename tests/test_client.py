@@ -13,6 +13,7 @@ import pytest
 
 from pyrocq import (
     ROCQ_ERROR,
+    SERVER_DIED,
     THEOREM_NOT_FOUND,
     UNKNOWN_STATE,
     Pyrocq,
@@ -255,3 +256,65 @@ def test_library_name_from_load_path(tmp_path):
         s = client.get_state_at_pos(str(use_a), 4, 0)  # after Qed
         s = client.run(s, "Locate value_is.")
         assert "WsA.Use.value_is" in s.feedback[0][1]
+
+
+# -- Regressions found by running rocq-mcp on pyrocq -------------------------
+
+
+def test_toc_lists_failed_declarations_and_fields(tmp_path):
+    p = tmp_path / "rec.v"
+    p.write_text(
+        "Class Foo := { foo_field : nat }.\n"
+        "Instance bad_inst : Foo := { foo_field := true }.\n"
+        "Record R := mkR { fa : nat; fb : bool }.\n"
+    )
+    with Pyrocq(server=SERVER, workspace=str(tmp_path)) as client:
+        toc = dict(client.toc(str(p)))
+    # As pet: failed declarations are listed, and fields point to their record.
+    assert set(toc) == {"Foo", "foo_field", "bad_inst", "R", "fa", "fb"}
+    (r,) = toc["R"]
+    assert (r.detail, r.kind) == ("Record", 23)
+    assert [(c.name.v, c.detail, c.kind) for c in r.children] == [
+        ("fa", "Field", 8),
+        ("fb", "Field", 8),
+    ]
+    assert toc["fa"] == toc["R"]
+    assert (toc["Foo"][0].detail, toc["Foo"][0].kind) == ("Class", 5)
+    assert (toc["bad_inst"][0].detail, toc["bad_inst"][0].kind) == ("Instance", 6)
+
+
+def test_feedback_matches_pet(rocq):
+    root = rocq.get_root_state(str(BASIC))
+    assert rocq.run(root, "Definition foo := 1.").feedback == [(4, "foo is defined")]
+    # No plugin-loading chatter.
+    assert rocq.run(root, "From Stdlib Require Import Lia.").feedback == []
+    # No "proof not started by Proof" warning on states returned by start.
+    s = rocq.start(str(BASIC), "l1")
+    s = rocq.run(s, "rewrite Nat.add_0_r.")
+    assert s.feedback == []
+    assert rocq.run(s, "reflexivity. Qed.").feedback == [(4, "l1 is defined")]
+
+
+def test_dead_server_is_not_restarted_implicitly():
+    client = Pyrocq(server=SERVER, workspace=str(DATA))
+    client.connect()
+    s = client.start(str(BASIC), "l1")
+    client.process.kill()
+    client.process.wait()
+    with pytest.raises(RocqError) as e:
+        client.goals(s)
+    assert e.value.code == SERVER_DIED
+    assert client.process.poll() is not None  # still dead
+    client.connect()
+    with pytest.raises(RocqError) as e:
+        client.goals(s)  # a state of the dead server
+    assert e.value.code == UNKNOWN_STATE
+    assert client.goals(client.start(str(BASIC), "l1"))
+    client.close()
+
+
+def test_server_version():
+    out = subprocess.run([SERVER, "--version"], capture_output=True, text=True)
+    assert out.returncode == 0
+    assert out.stdout.startswith("pyrocq-server ")
+    assert "(Rocq " in out.stdout

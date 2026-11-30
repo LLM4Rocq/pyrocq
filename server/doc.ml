@@ -238,10 +238,18 @@ let lname_elem ~range ~detail ~kind (ln : Names.lname) =
   | Names.Name id -> [ elem ~range ~detail ~kind (CAst.make ?loc:ln.CAst.loc id) ]
   | Names.Anonymous -> []
 
+(* LSP SymbolKind of an inductive declaration, as coq-lsp reports it. *)
+let inductive_kind : V.inductive_kind -> int = function
+  | Class _ -> 5
+  | Record | Structure -> 23
+  | Inductive_kw | CoInductive | Variant -> 10
+
+(* The declarations of a sentence, read from its syntax: a sentence that
+   failed still declares its names (as in coq-lsp). *)
 let toc_of_sentence s =
-  match s.vc, s.error with
-  | None, _ | _, Some _ -> []
-  | Some vc, None ->
+  match s.vc with
+  | None -> []
+  | Some vc ->
     let range = (s.bp, s.ep) in
     (match vc.v.expr with
      | VernacSynPure (VernacStartTheoremProof (k, l)) ->
@@ -253,7 +261,7 @@ let toc_of_sentence s =
      | VernacSynPure (VernacCoFixpoint (_, l)) ->
        List.map (fun (r : V.recursive_expr_gen) -> elem ~range ~detail:"CoFixpoint" ~kind:12 r.fname) l
      | VernacSynPure (VernacInstance ((ln, _), _, _, _, _)) ->
-       lname_elem ~range ~detail:"Instance" ~kind:12 ln
+       lname_elem ~range ~detail:"Instance" ~kind:6 ln
      | VernacSynPure (VernacAssumption ((d, k), _, l)) ->
        List.concat_map
          (fun (_, (ids, _)) ->
@@ -268,9 +276,14 @@ let toc_of_sentence s =
               | V.Constructors cs ->
                 List.map (fun (_, (c, _)) ->
                     elem ~range:(range_of_loc c.CAst.loc) ~detail:"Constructor" ~kind:22 c) cs
-              | V.RecordDecl _ -> []
+              | V.RecordDecl (_, fields, _) ->
+                List.concat_map
+                  (fun ((f : V.local_decl_expr), _) ->
+                     let ln = match f with AssumExpr (ln, _, _) | DefExpr (ln, _, _, _) -> ln in
+                     lname_elem ~range:(range_of_loc ln.CAst.loc) ~detail:"Field" ~kind:8 ln)
+                  fields
             in
-            elem ~children ~range ~detail:(inductive_detail k) ~kind:10 lid)
+            elem ~children ~range ~detail:(inductive_detail k) ~kind:(inductive_kind k) lid)
          l
      | VernacSynterp (VernacNotation (infix, ntn)) ->
        let s' = ntn.ntn_decl_string in
