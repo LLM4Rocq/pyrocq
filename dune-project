@@ -7,6 +7,8 @@
 (source
  (github LLM4Rocq/pyrocq))
 
+(license Apache-2.0)
+
 (authors "LLM4Rocq")
 
 (maintainers "LLM4Rocq")

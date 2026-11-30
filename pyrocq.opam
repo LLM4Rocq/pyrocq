@@ -5,6 +5,7 @@ description:
   "pyrocq-server checks Rocq documents sentence by sentence, keeps the state after each sentence, and runs commands on those states. It is the backend of the pyrocq Python client."
 maintainer: ["LLM4Rocq"]
 authors: ["LLM4Rocq"]
+license: "Apache-2.0"
 homepage: "https://github.com/LLM4Rocq/pyrocq"
 bug-reports: "https://github.com/LLM4Rocq/pyrocq/issues"
 depends: [
