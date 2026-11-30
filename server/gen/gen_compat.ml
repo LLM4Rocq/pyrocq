@@ -5,6 +5,7 @@
    Interface of the generated module:
    - [of_parser name f]: a grammar entry running [f kw strm] (which never fails)
    - [lstream_next kw strm]: the next token, None at the end of the stream
+   - [peeked_loc strm]: the location of the token just peeked (not consumed)
    - [timeout secs f]: [Some (f ())], or None when [secs] elapsed
    - [named_hyps sigma env]: the hypotheses of [env], compacted as Rocq
      displays them: (names, body, type), most recent first
@@ -38,6 +39,17 @@ let lstream_next kw strm = Gramlib.LStream.next kw strm
 
 let lstream_next kw strm =
   try Some (Gramlib.LStream.next kw strm) with Gramlib.Stream.Failure -> None
+|};
+
+  (* Stream locations became relative to the head of the stream (Rocq
+     master, after 9.3): get_loc (count strm) is get_relative_loc 0. *)
+  if since (9, 4) then
+    print_string {|
+let peeked_loc strm = Gramlib.LStream.get_relative_loc 0 strm
+|}
+  else
+    print_string {|
+let peeked_loc strm = Gramlib.LStream.get_loc (Gramlib.LStream.count strm) strm
 |};
 
   (* Control.timeout returns a result instead of an option. *)

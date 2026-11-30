@@ -166,7 +166,7 @@ let proof_open (st : Vernacstate.t) = st.interp.lemmas <> None
 let next_token_loc =
   Compat.of_parser "pyrocq.next_token" (fun kw strm ->
       ignore (Gramlib.LStream.peek kw strm);
-      Gramlib.LStream.get_loc (Gramlib.LStream.count strm) strm)
+      Compat.peeked_loc strm)
 
 (* Consume tokens up to the next sentence terminator; true at end of input.
    This is Coqloop.parse_to_dot, which the runtime does not export. *)
