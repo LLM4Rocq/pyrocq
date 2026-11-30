@@ -207,64 +207,57 @@ let rec toc_element d (e : Doc.toc_element) : P.toc_element =
 
 let empty = `Assoc []
 
+(* One typed function per method of protocol.atd. The record type and the
+   decoding/encoding around each function are generated (Methods, from
+   tools/gen_methods.ml): a method missing here, or a handler of the wrong
+   type, does not compile. *)
+let handlers : Methods.handlers =
+  { initialize =
+      (fun p ->
+         Option.iter set_workspace p.workspace;
+         { server = "pyrocq-server"; version; rocq_version = Coq_config.version;
+           workspace = Stdlib.Option.map (fun (ws : Rocq.workspace) -> ws.dir) !current });
+    set_workspace =
+      (fun p ->
+         set_workspace p.dir;
+         empty);
+    start =
+      (fun p ->
+         let d = doc p.file in
+         match Doc.find_theorem d p.thm with
+         | None -> fail theorem_not_found (Printf.sprintf "Theorem not found: %s" p.thm)
+         | Some { error = Some m; _ } -> fail rocq_error m
+         | Some s -> state (sentence_state d s));
+    run =
+      (fun p ->
+         let e = lookup p.st in
+         Rocq.activate e.ws;
+         let st, feedback = run_text ?timeout:p.timeout e.st p.tac in
+         state (register ~feedback ~ws:e.ws st));
+    goals = (fun p -> goals (lookup p.st).st);
+    get_state_at_pos =
+      (fun p ->
+         let d = doc p.file in
+         let off = Doc.offset d ~line:p.position.line ~character:p.position.character in
+         state (match Doc.sentence_at d off with Some s -> sentence_state d s | None -> root_state d));
+    get_root_state = (fun p -> state (root_state (doc p.file)));
+    toc =
+      (fun p ->
+         let d = doc p.file in
+         List.map (fun (name, elems) -> (name, List.map (toc_element d) elems)) (Doc.toc d));
+    state_hash = (fun p -> Hashtbl.hash (J.string_of_goals_response (goals (lookup p.st).st)));
+    release =
+      (fun p ->
+         List.iter (Hashtbl.remove states) p.states;
+         empty);
+    shutdown = (fun _ -> empty) }
+
 (* [params] is the JSON text of the request's params; the result is the
    JSON text of its result. *)
 let handle meth params =
-  let decode of_string =
-    try of_string params with
-    | Atdgen_runtime.Oj_run.Error m | Yojson.Json_error m -> fail invalid_params m
-  in
-  match meth with
-  | "initialize" ->
-    let p = decode J.initialize_params_of_string in
-    Option.iter set_workspace p.workspace;
-    J.string_of_initialize_response
-      { server = "pyrocq-server"; version; rocq_version = Coq_config.version;
-        workspace = Stdlib.Option.map (fun (ws : Rocq.workspace) -> ws.dir) !current }
-  | "set_workspace" ->
-    let p = decode J.set_workspace_params_of_string in
-    set_workspace p.dir;
-    J.string_of_set_workspace_response empty
-  | "start" ->
-    let p = decode J.start_params_of_string in
-    let d = doc p.file in
-    (match Doc.find_theorem d p.thm with
-     | None -> fail theorem_not_found (Printf.sprintf "Theorem not found: %s" p.thm)
-     | Some { error = Some m; _ } -> fail rocq_error m
-     | Some s -> J.string_of_start_response (state (sentence_state d s)))
-  | "run" ->
-    let p = decode J.run_params_of_string in
-    let e = lookup p.st in
-    Rocq.activate e.ws;
-    let st, feedback = run_text ?timeout:p.timeout e.st p.tac in
-    J.string_of_run_response (state (register ~feedback ~ws:e.ws st))
-  | "goals" ->
-    let p = decode J.goals_params_of_string in
-    J.string_of_goals_response (goals (lookup p.st).st)
-  | "get_state_at_pos" ->
-    let p = decode J.get_state_at_pos_params_of_string in
-    let d = doc p.file in
-    let off = Doc.offset d ~line:p.position.line ~character:p.position.character in
-    let id = match Doc.sentence_at d off with Some s -> sentence_state d s | None -> root_state d in
-    J.string_of_get_state_at_pos_response (state id)
-  | "get_root_state" ->
-    let p = decode J.get_root_state_params_of_string in
-    J.string_of_get_root_state_response (state (root_state (doc p.file)))
-  | "toc" ->
-    let p = decode J.toc_params_of_string in
-    let d = doc p.file in
-    J.string_of_toc_response
-      (List.map (fun (name, elems) -> (name, List.map (toc_element d) elems)) (Doc.toc d))
-  | "state_hash" ->
-    let p = decode J.state_hash_params_of_string in
-    J.string_of_state_hash_response
-      (Hashtbl.hash (J.string_of_goals_response (goals (lookup p.st).st)))
-  | "release" ->
-    let p = decode J.release_params_of_string in
-    List.iter (Hashtbl.remove states) p.states;
-    J.string_of_release_response empty
-  | "shutdown" -> J.string_of_shutdown_response empty
-  | m -> fail method_not_found ("unknown method: " ^ m)
+  try Methods.dispatch handlers meth params with
+  | Methods.Unknown_method m -> fail method_not_found ("unknown method: " ^ m)
+  | Methods.Invalid_params m -> fail invalid_params m
 
 (* ------------------------------------------------------------------------ *)
 (* JSON-RPC loop                                                            *)

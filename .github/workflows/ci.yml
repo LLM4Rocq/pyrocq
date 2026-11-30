@@ -54,18 +54,18 @@ jobs:
           opam exec -- uv run pytest -v
 
   protocol:
-    name: protocol.py is up to date
+    name: protocol.py and routes.py are up to date
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: ocaml/setup-ocaml@v3
         with:
           ocaml-compiler: "5.3"
-      - name: Regenerate protocol.py from protocol.atd
+      - name: Regenerate the Python protocol files from protocol.atd
+        # Builds only the generators (no Rocq needed); dune promotes the
+        # results into python/pyrocq/.
         run: |
-          opam install --yes atdpy.4.2.0  # the version that generated the committed file
-          opam exec -- atdpy --version
-          cp protocol.atd python/pyrocq/protocol.atd
-          (cd python/pyrocq && opam exec -- atdpy protocol.atd && rm protocol.atd)
-      - name: Check that the committed file matches
-        run: git diff --exit-code python/pyrocq/protocol.py
+          opam install --yes dune atdpy.4.2.0  # the atdpy that generated the committed file
+          opam exec -- dune build python/pyrocq/protocol.py python/pyrocq/routes.py
+      - name: Check that the committed files match
+        run: git diff --exit-code python/pyrocq/protocol.py python/pyrocq/routes.py

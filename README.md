@@ -120,11 +120,13 @@ uv run pytest -v .
 
 We use [atdpy](https://atd.readthedocs.io/en/latest/atdpy.html) to automatically generate serializers/deserializers from protocol type definitions. The same type definitions generate the OCaml code of `pyrocq-server` with [atdgen](https://atd.readthedocs.io/en/latest/atdgen.html).
 
+A method `m` of the protocol is a pair of types `m_params` and `m_response` in `protocol.atd`. From these pairs, `tools/gen_methods.ml` generates the server's dispatch (`Methods.handlers`, one typed function per method) and the client's `routes.py`.
+
 To add a new method:
 
-1. Add type definitions in `protocol.atd`
-2. Run `dune build` to generate `protocol.py` and the server code
-3. Update `server/main.ml` and `client.py` with the new method
+1. Add type definitions `m_params` and `m_response` in `protocol.atd`
+2. Run `dune build`: it regenerates `protocol.py` and `routes.py`, and fails until `server/main.ml` provides the handler `m` with the right type
+3. Add the method to `client.py`
 
 ## Troubleshooting
 

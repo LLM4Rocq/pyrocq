@@ -44,3 +44,11 @@
   (with-stdout-to
    %{target}
    (run %{exe:gen/gen_compat.exe}))))
+
+(rule
+ (target methods.ml)
+ (deps protocol.atd)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../tools/gen_methods.exe} ocaml %{deps}))))

@@ -1,0 +1,6 @@
+; Generates the method layer of the protocol (see gen_methods.ml). No Rocq
+; dependency, so the CI protocol check can build it on its own.
+
+(executable
+ (name gen_methods)
+ (libraries str))
