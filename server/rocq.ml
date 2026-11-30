@@ -1,0 +1,376 @@
+(* Thin layer over the rocq-runtime API: initialisation, workspaces,
+   parsing, guarded execution of one sentence against an explicit state,
+   and goal views. Every function takes the state it works on explicitly;
+   the global Rocq state is only a scratch area. *)
+
+module V = Vernacexpr
+
+(* ------------------------------------------------------------------------ *)
+(* Initialisation                                                           *)
+
+(* Rocq finds its library relative to the executable; ours may live in a
+   build tree, so point it at the installation findlib knows. *)
+let coqlib_args () =
+  match Boot.Util.getenv_rocq "LIB" with
+  | Some _ -> []
+  | None -> (
+    try
+      Findlib.init ();
+      [ "-coqlib";
+        Filename.concat (Filename.dirname (Findlib.package_directory "rocq-runtime")) "coq" ]
+    with _ -> [])
+
+let parse_args args =
+  let opts, extra =
+    Coqinit.parse_arguments ~initial_args:Coqargs.default
+      ~parse_extra:(fun _ extra -> (extra, [])) (coqlib_args () @ args) in
+  if extra <> [] then
+    prerr_endline ("pyrocq-server: ignoring arguments: " ^ String.concat " " extra);
+  opts
+
+(* The state after the process-wide initialisation, before any document:
+   every document's root starts from it. *)
+let base_state : Vernacstate.t option ref = ref None
+
+(* The load path entries every workspace shares (Rocq's own library). *)
+let base_load_paths : string list ref = ref []
+
+let physical_load_paths () = List.map Loadpath.physical (Loadpath.get_load_paths ())
+
+let init () =
+  match !base_state with
+  | Some st -> st
+  | None ->
+    Coqinit.init_ocaml ();
+    let usage =
+      Boot.Usage.{ executable_name = "pyrocq-server"; extra_args = ""; extra_options = "" } in
+    Coqinit.init_runtime ~usage (parse_args []);
+    base_load_paths := physical_load_paths ();
+    let st = Vernacstate.freeze_full_state () in
+    base_state := Some st;
+    st
+
+(* ------------------------------------------------------------------------ *)
+(* Workspaces                                                               *)
+
+(* A workspace: a directory and the Rocq options of the _RocqProject (or
+   _CoqProject) found by walking up from it. *)
+type workspace = { dir : string; opts : Coqargs.t }
+
+(* Arguments of the project file above [dir], with relative directories
+   made absolute against the project file's directory. *)
+let project_args dir =
+  let find n = CoqProject_file.find_project_file ~from:dir ~projfile_name:n in
+  match find "_RocqProject", find "_CoqProject" with
+  | Some f, _ | None, Some f ->
+    let base = Filename.dirname f in
+    let abs d = if Filename.is_relative d then Filename.concat base d else d in
+    let p = CoqProject_file.read_project_file ~warning_fn:prerr_endline f in
+    let rec fix = function
+      | ("-Q" | "-R" as o) :: d :: l :: tl -> o :: abs d :: l :: fix tl
+      | "-I" :: d :: tl -> "-I" :: abs d :: fix tl
+      | x :: tl -> x :: fix tl
+      | [] -> []
+    in
+    fix (CoqProject_file.coqtop_args_from_project p)
+  | None, None -> []
+
+let workspace dir =
+  ignore (init ());
+  let opts = parse_args (project_args dir) in
+  (* OCaml plugin directories (-I) cannot be removed again: they accumulate. *)
+  List.iter Mltop.add_ml_dir opts.Coqargs.pre.ml_includes;
+  { dir; opts }
+
+(* The load path is global to the process, not part of a state: before
+   running anything for a workspace, make it exactly Rocq's own entries plus
+   that workspace's. *)
+let active : workspace option ref = ref None
+
+let activate ws =
+  match !active with
+  | Some a when a == ws -> ()
+  | _ ->
+    List.iter
+      (fun p -> if not (List.mem p !base_load_paths) then Loadpath.remove_load_path p)
+      (physical_load_paths ());
+    List.iter
+      (fun (x : Coqargs.vo_path) ->
+         Loadpath.add_vo_path
+           { implicit = x.implicit; unix_path = x.unix_path;
+             coq_path = Libnames.dirpath_of_string x.rocq_path; recursive = true;
+             installed = false })
+      ws.opts.pre.vo_includes;
+    active := Some ws
+
+(* The library name of [file], as coq-lsp computes it: the logical path of
+   its directory, then its base name. Top.<name> outside the load path. *)
+let library_name ws file =
+  activate ws;
+  let dir =
+    try Loadpath.logical (Loadpath.find_load_path (Filename.dirname file))
+    with Not_found -> Libnames.default_root_prefix
+  in
+  let base = Filename.remove_extension (Filename.basename file) in
+  match Names.Id.of_string base with
+  | id -> Libnames.add_dirpath_suffix dir id
+  | exception e when CErrors.noncritical e ->
+    Coqinit.dirpath_of_top ws.opts.config.logic.toplevel_name
+
+(* The state before the first sentence of [file] in workspace [ws]: Rocq's
+   per-document initialisation (load path, kernel flags), then the library
+   of [file] is started (options, Prelude). *)
+let document_root ws file =
+  let base = init () in
+  Vernacstate.unfreeze_full_state base;
+  activate ws;
+  Coqinit.init_document ws.opts;
+  (* init_document added the workspace's paths again: keep one copy. *)
+  active := None;
+  activate ws;
+  Coqinit.start_library ~intern:Vernacinterp.fs_intern ~top:(library_name ws file)
+    (Coqargs.injection_commands ws.opts);
+  Vernacstate.freeze_full_state ()
+
+(* ------------------------------------------------------------------------ *)
+(* Messages printed by Rocq during a sentence                               *)
+
+let collected : (Feedback.level * Pp.t) list ref = ref []
+
+let () =
+  Feedback.warn_no_listeners := false;
+  ignore
+    (Feedback.add_feeder (fun fb ->
+         match fb.Feedback.contents with
+         | Feedback.Message (lvl, _, _, pp) -> collected := (lvl, pp) :: !collected
+         | _ -> ()))
+
+(* LSP-style severities, as coq-lsp reports them. *)
+let level_code = function
+  | Feedback.Error -> 1
+  | Feedback.Warning -> 2
+  | Feedback.Notice -> 3
+  | Feedback.Info -> 4
+  | Feedback.Debug -> 5
+
+let pp_to_string pp = Pp.string_of_ppcmds pp
+
+(* ------------------------------------------------------------------------ *)
+(* Parsing                                                                  *)
+
+let proof_open (st : Vernacstate.t) = st.interp.lemmas <> None
+
+(* Location of the next token, without consuming it. *)
+let next_token_loc =
+  Procq.Entry.of_parser "pyrocq.next_token"
+    { parser_fun =
+        (fun kw strm ->
+           ignore (Gramlib.LStream.peek kw strm);
+           Ok (Gramlib.LStream.get_loc (Gramlib.LStream.count strm) strm)) }
+
+(* Consume tokens up to the next sentence terminator; true at end of input.
+   This is Coqloop.parse_to_dot, which the runtime does not export. *)
+let skip_to_dot =
+  let rec dot kw strm =
+    match Gramlib.LStream.next kw strm with
+    | Some (Tok.KEYWORD ("." | "...")) -> Ok false
+    | Some Tok.EOI | None -> Ok true
+    | Some _ -> dot kw strm
+  in
+  Procq.Entry.of_parser "pyrocq.skip_to_dot" { parser_fun = dot }
+
+type parsed =
+  | Sentence of Loc.t * V.vernac_control
+  | Syntax_error of Loc.t * Exninfo.iexn
+  | End_of_input
+
+(* Parse the next sentence of [pa] in the grammar of state [st]. *)
+let parse st pa =
+  Vernacstate.unfreeze_full_state st;
+  let mode = if proof_open st then Some (Synterp.get_default_proof_mode ()) else None in
+  let start = ref None in
+  try
+    start := Some (Procq.Entry.parse next_token_loc pa);
+    match Procq.Entry.parse (Pvernac.main_entry mode) pa with
+    | Some vc ->
+      let loc = Option.default (Loc.initial Loc.ToplevelInput) vc.CAst.loc in
+      Sentence (loc, vc)
+    | None -> End_of_input
+  with e when CErrors.noncritical e ->
+    let exn = Exninfo.capture e in
+    let rec resync () =
+      try Procq.Entry.parse skip_to_dot pa with
+      | CLexer.Error.E _ -> resync ()
+      | _ -> true
+    in
+    ignore (resync ());
+    let stop = Procq.Parsable.loc pa in
+    let first =
+      match !start, Loc.get_loc (snd exn) with
+      | Some l, _ | None, Some l -> l
+      | None, None -> stop
+    in
+    Syntax_error (Loc.merge first stop, exn)
+
+(* ------------------------------------------------------------------------ *)
+(* Refused commands                                                         *)
+
+exception Refused of string
+
+let () =
+  CErrors.register_handler (function
+    | Refused reason -> Some Pp.(str "pyrocq refuses this command: " ++ str reason ++ str ".")
+    | _ -> None)
+
+(* Sentences that would rewind the document or read the terminal break the
+   explicit-state model and are refused. *)
+let refusal (vc : V.vernac_control) =
+  match vc.v.expr with
+  | e when Vernacprop.is_navigation_vernac e || Vernacprop.is_undo e ->
+    Some "it would rewind the document"
+  | VernacSynPure VernacRestart -> Some "it would rewind the proof"
+  | e when Vernacprop.is_debug e -> Some "it would read the terminal"
+  | _ -> None
+
+(* ------------------------------------------------------------------------ *)
+(* Guarded execution                                                        *)
+
+exception Timed_out of float
+
+let () =
+  CErrors.register_handler (function
+    | Timed_out s -> Some Pp.(str (Printf.sprintf "Timeout! (after %gs)" s))
+    | _ -> None)
+
+(* One idle thread so that OCaml's systhreads tick thread runs: without it
+   an alarm arriving while the VM allocates in C is not acted upon. *)
+let () = ignore (Thread.create ignore ())
+
+(* memprof-limits guards against runaway allocation: one sentence may grow
+   the major heap by PYROCQ_MEMORY_MB (default 4096) over its size when the
+   sentence started. *)
+let memory_limit_mb =
+  match Option.bind (Sys.getenv_opt "PYROCQ_MEMORY_MB") int_of_string_opt with
+  | Some n when n > 0 -> n
+  | _ -> 4096
+
+let heap_kib () = (Gc.quick_stat ()).heap_words / 1024 * (Sys.word_size / 8)
+
+(* [f ()] under the memory limit and, when given, a timeout in seconds. *)
+let guarded ?timeout f =
+  Memprof_limits.set_global_memory_limit (heap_kib () + (memory_limit_mb * 1024));
+  let task () =
+    try Ok (f ()) with
+    | Control.Timeout -> raise Control.Timeout
+    | e when not (Memprof_limits.is_interrupted ()) -> Error (Exninfo.capture e)
+  in
+  let timed () =
+    match timeout with
+    | None -> Ok (task ())
+    | Some t -> Control.timeout t task ()
+  in
+  match Memprof_limits.limit_global_memory timed with
+  | Ok (Ok r) -> r
+  | Ok (Error _) -> Error (Exninfo.capture (Timed_out (Stdlib.Option.get timeout)))
+  | Error _ -> Error (Exninfo.capture Out_of_memory)
+  | exception e -> Error (Exninfo.capture e)
+
+(* Run one sentence on [st]. Returns the new state or the error, and the
+   messages Rocq printed meanwhile. *)
+let exec ?timeout st vc =
+  collected := [];
+  Flags.quiet := true;
+  let run () = Vernacinterp.interp ~intern:Vernacinterp.fs_intern ~verbosely:false ~st vc in
+  let r =
+    match refusal vc with
+    | Some reason -> Error (Exninfo.capture (Refused reason))
+    | None -> guarded ?timeout run
+  in
+  (match r with Ok _ -> () | Error _ -> Vernacstate.Interp.invalidate_cache ());
+  let msgs = List.rev !collected in
+  collected := [];
+  r, msgs
+
+let error_message ((e, info) : Exninfo.iexn) =
+  pp_to_string (CErrors.iprint (e, info))
+
+(* ------------------------------------------------------------------------ *)
+(* Proof state                                                              *)
+
+let top_proof (st : Vernacstate.t) =
+  Option.map Vernacstate.LemmaStack.get_top st.interp.lemmas
+
+let proof_data st = Option.map (fun p -> Proof.data (Declare.Proof.get p)) (top_proof st)
+
+(* True when no proof is open, or the open proof has no goal left (focused
+   or not), as petanque reports it. *)
+let proof_finished st =
+  match proof_data st with
+  | None -> true
+  | Some d -> d.goals = [] && List.for_all (fun (l, r) -> l = [] && r = []) d.stack
+
+type hyp = { names : string list; ty : string; def : string option }
+type goal = { hyps : hyp list; concl : string }
+
+type goals = {
+  focused : goal list;
+  stack : (goal list * goal list) list;
+  shelf : goal list;
+  given_up : goal list;
+}
+
+let goal sigma g =
+  let info = Evd.find_undefined sigma g in
+  let env = Evd.evar_filtered_env (Global.env ()) info in
+  let hyp d =
+    let ids, body, ty = Ppconstr.CompactedDecl.to_tuple d in
+    { names = List.map (fun id -> Names.Id.to_string id.Context.binder_name) ids;
+      ty = pp_to_string (Printer.pr_letype_env env sigma ty);
+      def = Option.map (fun b -> pp_to_string (Printer.pr_leconstr_env ~inctx:true env sigma b)) body }
+  in
+  let hyps = Ppconstr.compact_named_context sigma (Environ.named_context_val env) in
+  { hyps = List.rev_map hyp hyps;
+    concl =
+      pp_to_string
+        (Printer.pr_letype_env ~goal_concl_style:true env sigma (Evd.evar_concl info)) }
+
+let goals st =
+  match proof_data st with
+  | None -> None
+  | Some d ->
+    Vernacstate.unfreeze_full_state st;
+    let pr = List.map (goal d.sigma) in
+    Some
+      { focused = pr d.goals;
+        stack = List.map (fun (l, r) -> (pr l, pr r)) d.stack;
+        shelf = pr (Evd.shelf d.sigma);
+        given_up = pr (Evar.Set.elements (Evd.given_up d.sigma)) }
+
+(* ------------------------------------------------------------------------ *)
+(* Recovery helpers (coq-lsp's rules for errors inside a document)          *)
+
+let synthetic expr : V.vernac_control =
+  CAst.make { V.control = []; attrs = []; expr = VernacSynPure expr }
+
+let admitted = synthetic (VernacEndProof Admitted)
+
+(* Give up every goal in focus of the open proof. *)
+let give_up_focused (st : Vernacstate.t) =
+  match st.interp.lemmas with
+  | None -> st
+  | Some stk ->
+    Vernacstate.unfreeze_full_state st;
+    let f =
+      Declare.Proof.map ~f:(fun p ->
+          let p, _, () = Proof.run_tactic (Global.env ()) Proofview.give_up p in
+          p)
+    in
+    { st with interp = { st.interp with lemmas = Some (Vernacstate.LemmaStack.map_top stk ~f) } }
+
+type recovery = Rerun_after_give_up | Admit | No_recovery
+
+let recovery (vc : V.vernac_control) =
+  match vc.v.expr with
+  | VernacSynPure (VernacBullet _ | VernacEndSubproof) -> Rerun_after_give_up
+  | VernacSynPure (VernacEndProof _) -> Admit
+  | _ -> No_recovery

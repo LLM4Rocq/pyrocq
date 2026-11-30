@@ -1,0 +1,257 @@
+"""End-to-end tests: the Python client against a real pyrocq-server.
+
+The expected values were recorded from coq-lsp's ``pet`` on the same file,
+so they also pin compatibility with the behaviour rocq-mcp relies on.
+"""
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from pyrocq import (
+    ROCQ_ERROR,
+    THEOREM_NOT_FOUND,
+    UNKNOWN_STATE,
+    Pyrocq,
+    RocqError,
+    State,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "tests" / "data"
+BASIC = DATA / "basic.v"
+
+
+def _server() -> str | None:
+    exe = os.environ.get("PYROCQ_SERVER")
+    if exe:
+        return exe
+    built = ROOT / "_build" / "default" / "server" / "main.exe"
+    if built.exists():
+        return str(built)
+    return shutil.which("pyrocq-server")
+
+
+SERVER = _server()
+pytestmark = pytest.mark.skipif(SERVER is None, reason="pyrocq-server not built")
+
+
+@pytest.fixture(scope="module")
+def rocq():
+    with Pyrocq(server=SERVER, workspace=str(DATA)) as client:
+        yield client
+
+
+def goal_types(client, state):
+    g = client.complete_goals(state)
+    return None if g is None else [x.ty for x in g.goals]
+
+
+def test_root_state(rocq):
+    root = rocq.get_root_state(str(BASIC))
+    assert root.proof_finished
+    assert rocq.complete_goals(root) is None
+
+
+def test_start_and_goals(rocq):
+    s = rocq.start(str(BASIC), "l1")
+    assert not s.proof_finished
+    g = rocq.complete_goals(s)
+    assert [x.ty for x in g.goals] == ["a + 0 = a"]
+    assert [(h.names, h.ty) for h in g.goals[0].hyps] == [(["a"], "nat")]
+    assert g.stack == [] and g.shelf == [] and g.given_up == []
+
+
+def test_run_feedback_and_finish(rocq):
+    s = rocq.start(str(BASIC), "l1")
+    s2 = rocq.run(s, "Proof. intros. Check a. rewrite Nat.add_0_r.")
+    assert s2.feedback == [(3, "a\n     : nat")]
+    assert goal_types(rocq, s2) == ["a = a"]
+    s3 = rocq.run(s2, "reflexivity.")
+    assert s3.proof_finished
+    assert goal_types(rocq, s3) == []
+
+
+def test_states_are_immutable(rocq):
+    s = rocq.start(str(BASIC), "l1")
+    rocq.run(s, "rewrite Nat.add_0_r.")
+    assert goal_types(rocq, s) == ["a + 0 = a"]
+
+
+def test_run_error(rocq):
+    s = rocq.start(str(BASIC), "l1")
+    with pytest.raises(RocqError) as e:
+        rocq.run(s, "foo_bar.")
+    assert e.value.code == ROCQ_ERROR
+    assert "foo_bar" in e.value.message
+
+
+def test_syntax_error(rocq):
+    s = rocq.start(str(BASIC), "l1")
+    with pytest.raises(RocqError) as e:
+        rocq.run(s, "rewrite (.")
+    assert e.value.code == ROCQ_ERROR
+
+
+def test_theorem_not_found(rocq):
+    with pytest.raises(RocqError) as e:
+        rocq.start(str(BASIC), "nope")
+    assert e.value.code == THEOREM_NOT_FOUND
+
+
+def test_unknown_state(rocq):
+    with pytest.raises(RocqError) as e:
+        rocq.complete_goals(
+            State(st=10**9, proof_finished=False, generation=rocq.generation)
+        )
+    assert e.value.code == UNKNOWN_STATE
+
+
+def test_timeout(rocq):
+    s = rocq.start(str(BASIC), "l1")
+    with pytest.raises(RocqError) as e:
+        rocq.run(s, "let rec f n := f (S n) in f 0.", timeout=1)
+    assert e.value.code == ROCQ_ERROR
+    assert "Timeout" in e.value.message
+    # The server is still usable afterwards.
+    assert goal_types(rocq, rocq.run(s, "rewrite Nat.add_0_r.")) == ["a = a"]
+
+
+# (line, character) -> goals at that position, as pet reports them.
+POSITIONS = [
+    ((6, 0), (["a + 0 = a"], 0)),  # on "Lemma": after the statement
+    ((7, 0), (["a + 0 = a"], 0)),  # on "Proof."
+    ((8, 0), (["a + 0 = a"], 0)),  # blank before "rewrite": after Proof.
+    ((8, 7), (["a = a"], 0)),  # inside "rewrite ...": after it
+    ((9, 0), (None, None)),  # on "Qed.": proof closed
+    ((12, 0), (["n + 0 = n /\\ 0 + n = n"], 0)),
+    ((14, 2), (["n + 0 = n", "0 + n = n"], 0)),
+    ((15, 4), (["n + 0 = n"], 1)),  # failing tactic: state before it
+    ((16, 4), ([], 1)),  # failed bullet: goal given up, rerun
+    ((17, 0), (None, None)),  # failed Qed: replaced by Admitted
+    ((30, 0), (None, None)),  # past the end
+]
+
+
+@pytest.mark.parametrize("pos,expected", POSITIONS)
+def test_state_at_pos(rocq, pos, expected):
+    s = rocq.get_state_at_pos(str(BASIC), *pos)
+    g = rocq.complete_goals(s)
+    got = (None, None) if g is None else ([x.ty for x in g.goals], len(g.stack))
+    assert got == expected
+
+
+def test_state_at_pos_is_stable(rocq):
+    a = rocq.get_state_at_pos(str(BASIC), 8, 7)
+    b = rocq.get_state_at_pos(str(BASIC), 8, 7)
+    assert a.st == b.st
+
+
+def test_toc(rocq):
+    toc = dict(rocq.toc(str(BASIC)))
+    assert set(toc) == {"A", "B", "a", "c", "f", "l1", "t2", "x +++ y"}
+    (l1,) = toc["l1"]
+    assert l1.detail == "Lemma"
+    assert (l1.range.start.line, l1.range.start.character) == (6, 0)
+    assert (l1.range.end.line, l1.range.end.character) == (6, 21)
+    assert (l1.name.range.start.character, l1.name.range.end.character) == (6, 8)
+    (t2,) = toc["t2"]
+    assert t2.detail == "Theorem"
+    (a,) = toc["a"]
+    assert a.detail == "Variable"
+    (c,) = toc["c"]
+    assert c.detail == "Inductive"
+    assert [ch.name.v for ch in c.children] == ["A", "B"]
+    assert toc["A"] == toc["c"]
+    (ntn,) = toc["x +++ y"]
+    assert ntn.detail == "Notation"
+    (f,) = toc["f"]
+    assert f.detail == "Definition"
+
+
+def test_edit_reuses_prefix(rocq, tmp_path):
+    src = BASIC.read_text()
+    p = tmp_path / "edit.v"
+    p.write_text(src)
+    before = rocq.get_state_at_pos(str(p), 8, 7)
+    # Change the second theorem only: the first proof's states are kept.
+    p.write_text(src.replace("bad_tac.", "rewrite Nat.add_0_r."))
+    after = rocq.get_state_at_pos(str(p), 8, 7)
+    assert after.st == before.st
+    s = rocq.get_state_at_pos(str(p), 15, 4)
+    assert goal_types(rocq, s) == ["n = n"]
+    # Changing the first proof invalidates its states.
+    p.write_text(src.replace("rewrite Nat.add_0_r.", "rewrite <- plus_n_O."))
+    changed = rocq.get_state_at_pos(str(p), 8, 7)
+    assert changed.st != before.st
+    assert goal_types(rocq, changed) == ["a = a"]
+
+
+def make_workspace(root: Path, logical: str, value: int) -> Path:
+    """A workspace mapping theories/ to *logical*, with a compiled Lib.v
+    defining ``v := value``, and a file Use.v that requires it."""
+    theories = root / "theories"
+    theories.mkdir(parents=True)
+    (root / "_RocqProject").write_text(f"-Q theories {logical}\n")
+    (theories / "Lib.v").write_text(f"Definition v := {value}.\n")
+    subprocess.run(
+        ["rocq", "c", "-Q", str(theories), logical, str(theories / "Lib.v")],
+        check=True,
+        capture_output=True,
+    )
+    (theories / "Use.v").write_text(
+        f"From {logical} Require Import Lib.\n"
+        "Lemma value_is : v = v.\n"
+        "Proof.\n"
+        "  reflexivity.\n"
+        "Qed.\n"
+    )
+    return theories / "Use.v"
+
+
+rocq_compiler = pytest.mark.skipif(shutil.which("rocq") is None, reason="needs rocq")
+
+
+@rocq_compiler
+def test_workspaces_side_by_side(tmp_path):
+    use_a = make_workspace(tmp_path / "a", "WsA", 1)
+    use_b = make_workspace(tmp_path / "b", "WsB", 2)
+    with Pyrocq(server=SERVER) as client:
+        client.set_workspace(str(tmp_path / "a"))
+        sa = client.start(str(use_a), "value_is")
+        client.set_workspace(str(tmp_path / "b"))
+        sb = client.start(str(use_b), "value_is")
+        # Switching workspace does not restart the server: states survive,
+        # and commands on them see their own workspace's libraries.
+        a = client.run(sa, "Eval compute in v.")
+        b = client.run(sb, "Eval compute in v.")
+        assert "= 1" in a.feedback[0][1]
+        assert "= 2" in b.feedback[0][1]
+        # Each workspace sees only its own load path.
+        with pytest.raises(RocqError) as e:
+            client.run(sa, "From WsB Require Import Lib.")
+        assert e.value.code == ROCQ_ERROR
+
+
+@rocq_compiler
+def test_file_belongs_to_enclosing_workspace(tmp_path):
+    use_a = make_workspace(tmp_path / "a", "WsA", 1)
+    use_b = make_workspace(tmp_path / "b", "WsB", 2)
+    with Pyrocq(server=SERVER) as client:
+        client.set_workspace(str(tmp_path / "a"))
+        client.set_workspace(str(tmp_path / "b"))
+        # The current workspace is b, but Use.v of a is inside workspace a.
+        s = client.start(str(use_a), "value_is")
+        assert "= 1" in client.run(s, "Eval compute in v.").feedback[0][1]
+
+
+@rocq_compiler
+def test_library_name_from_load_path(tmp_path):
+    use_a = make_workspace(tmp_path / "a", "WsA", 1)
+    with Pyrocq(server=SERVER, workspace=str(tmp_path / "a")) as client:
+        s = client.get_state_at_pos(str(use_a), 4, 0)  # after Qed
+        s = client.run(s, "Locate value_is.")
+        assert "WsA.Use.value_is" in s.feedback[0][1]

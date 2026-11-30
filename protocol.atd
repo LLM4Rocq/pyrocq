@@ -1,0 +1,172 @@
+(* The pyrocq protocol: the parameters and results of every method of
+   pyrocq-server.
+
+   This file is the single source of truth. dune generates from it
+   - server/protocol_{t,j}.ml (atdgen), used by the server, and
+   - python/pyrocq/protocol.py (atdpy), used by the client (promoted into
+     the source tree, so the Python package needs no OCaml tooling).
+
+   Messages are newline-delimited JSON-RPC 2.0: one request or response per
+   line. Positions are 0-based; characters count Unicode code points. *)
+
+(* ------------------------------------------------------------------------ *)
+(* JSON-RPC envelope                                                        *)
+
+type error = {
+  code: int;
+  message: string;
+}
+
+(* ------------------------------------------------------------------------ *)
+(* Shared types                                                             *)
+
+type position = {
+  line: int;
+  character: int;
+}
+
+type range = {
+  start: position;
+  end <ocaml name="end_">: position;
+}
+
+(* A state handed out by the server. States are immutable; [st] names one
+   until it is released or the server exits. [generation] is set by the
+   client: the server instance that produced the state. *)
+type state = {
+  st: int;
+  proof_finished: bool;
+  (* Messages printed while producing the state: (severity, text), with
+     severity 1 error, 2 warning, 3 notice, 4 info, 5 debug. *)
+  ~feedback: (int * string) list;
+  ~generation <python default="0">: int;
+}
+
+type goal_hyp = {
+  names: string list;
+  ?def_ <json name="def">: string option;
+  ty: string;
+}
+
+type goal = {
+  hyps: goal_hyp list;
+  ty: string;
+}
+
+type goals = {
+  goals: goal list;                     (* focused *)
+  stack: (goal list * goal list) list;  (* unfocused, innermost first *)
+  shelf: goal list;
+  given_up: goal list;
+}
+
+type name = {
+  v: string;
+  range: range;
+}
+
+type toc_element = {
+  name: name;
+  range: range;
+  detail: string;          (* "Theorem", "Definition", "Inductive", ... *)
+  kind: int;               (* LSP SymbolKind *)
+  children: toc_element list nullable;
+}
+
+(* ------------------------------------------------------------------------ *)
+(* Methods: <method>_params and <method>_response                           *)
+
+(* For methods without parameters or result: the server sends {} and
+   ignores what it receives. *)
+type unit_result <ocaml module="Yojson.Safe" t="t"> = abstract
+
+(* initialize: optional; fixes the workspace. *)
+type initialize_params = {
+  ?workspace: string option;
+}
+
+type initialize_response = {
+  server: string;
+  version: string;
+  rocq_version: string;
+  workspace: string nullable;
+}
+
+(* set_workspace: register [dir] as a workspace, with the load path of the
+   _RocqProject/_CoqProject above it, and make it the current one. A file
+   belongs to the registered workspace whose directory contains it (the
+   deepest), else to the current one. Several workspaces live side by side:
+   states stay valid across switches. *)
+type set_workspace_params = {
+  dir: string;
+}
+
+type set_workspace_response = unit_result
+
+(* start: the state right after the statement of [thm] in [file]. *)
+type start_params = {
+  file: string;
+  thm: string;
+}
+
+type start_response = state
+
+(* run: run the sentences of [tac] from [st]; the first error fails the
+   request. [timeout] (seconds) bounds the whole run. *)
+type run_params = {
+  st: int;
+  tac: string;
+  ?timeout: float option;
+}
+
+type run_response = state
+
+(* goals: null outside a proof. *)
+type goals_params = {
+  st: int;
+}
+
+type goals_response = goals nullable
+
+(* get_state_at_pos: the state after the last sentence of [file] that
+   starts at or before [position]. *)
+type get_state_at_pos_params = {
+  file: string;
+  position: position;
+}
+
+type get_state_at_pos_response = state
+
+(* get_root_state: the state before the first sentence of [file]. *)
+type get_root_state_params = {
+  file: string;
+}
+
+type get_root_state_response = state
+
+(* toc: every declared name of [file] (constructors included), sorted,
+   with the elements that declare it. *)
+type toc_params = {
+  file: string;
+}
+
+type toc_response = (string * toc_element list) list
+
+(* state_hash: a hash of the goals of [st]. *)
+type state_hash_params = {
+  st: int;
+}
+
+type state_hash_response = int
+
+(* release: let the server free these states. *)
+type release_params = {
+  states: int list;
+}
+
+type release_response = unit_result
+
+(* shutdown: the server answers, then exits. *)
+type shutdown_params = unit_result
+
+type shutdown_response = unit_result

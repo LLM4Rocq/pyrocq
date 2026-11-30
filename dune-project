@@ -1,0 +1,32 @@
+(lang dune 3.13)
+
+(name pyrocq)
+
+(generate_opam_files true)
+
+(source
+ (github LLM4Rocq/pyrocq))
+
+(authors "LLM4Rocq")
+
+(maintainers "LLM4Rocq")
+
+(package
+ (name pyrocq)
+ (synopsis "A light Rocq document manager driven over JSON-RPC")
+ (description
+  "pyrocq-server checks Rocq documents sentence by sentence, keeps the state after each sentence, and runs commands on those states. It is the backend of the pyrocq Python client.")
+ (depends
+  (ocaml
+   (>= 5.0))
+  (dune
+   (>= 3.13))
+  (rocq-runtime
+   (>= 9.3))
+  yojson
+  atdgen
+  (atdgen-runtime
+   (>= 2.0))
+  (atdpy :with-dev-setup)
+  memprof-limits
+  ocamlfind))

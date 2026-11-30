@@ -1,0 +1,39 @@
+(executable
+ (name main)
+ (public_name pyrocq-server)
+ (package pyrocq)
+ (libraries
+  yojson
+  atdgen-runtime
+  findlib
+  unix
+  threads.posix
+  memprof-limits
+  rocq-runtime.lib
+  rocq-runtime.kernel
+  rocq-runtime.library
+  rocq-runtime.engine
+  rocq-runtime.pretyping
+  rocq-runtime.interp
+  rocq-runtime.proofs
+  rocq-runtime.printing
+  rocq-runtime.parsing
+  rocq-runtime.gramlib
+  rocq-runtime.coqargs
+  rocq-runtime.sysinit
+  rocq-runtime.vernac))
+
+(rule
+ (copy ../protocol.atd protocol.atd))
+
+(rule
+ (targets protocol_t.ml protocol_t.mli)
+ (deps protocol.atd)
+ (action
+  (run atdgen -t %{deps})))
+
+(rule
+ (targets protocol_j.ml protocol_j.mli)
+ (deps protocol.atd)
+ (action
+  (run atdgen -j %{deps})))

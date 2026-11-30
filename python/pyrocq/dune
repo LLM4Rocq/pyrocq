@@ -1,0 +1,14 @@
+; protocol.py is generated from ../../protocol.atd and promoted into the
+; source tree, so that the Python package needs no OCaml tooling. Without
+; atdpy (a plain opam install) the rule is skipped and the committed file kept.
+
+(rule
+ (copy ../../protocol.atd protocol.atd))
+
+(rule
+ (targets protocol.py)
+ (deps protocol.atd)
+ (mode promote)
+ (enabled_if %{bin-available:atdpy})
+ (action
+  (run atdpy %{deps})))

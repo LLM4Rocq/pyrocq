@@ -1,0 +1,144 @@
+# Pyrocq
+
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg?style=for-the-badge)](https://www.python.org/downloads/)
+[![Rocq 9.3](https://img.shields.io/badge/rocq-9.3-blue.svg?style=for-the-badge)](https://rocq-prover.org/)
+
+Pyrocq is a Python API for lightweight communication with the [Rocq](https://rocq-prover.org/) proof assistant via `pyrocq-server`, a light document manager built directly on the Rocq API.
+
+## Overview
+
+Pyrocq covers what [rocq-mcp](https://github.com/LLM4Rocq/rocq-mcp) needs from [Pytanque](https://github.com/LLM4Rocq/pytanque), without depending on [coq-lsp](https://github.com/ejgallego/coq-lsp).
+
+### Key Features
+
+- **Interactive theorem proving**: Execute tactics and commands step by step
+- **Comprehensive feedback**: Access all Rocq messages (errors, warnings, search results)
+- **State management**: Navigate proof states
+- **Position-based queries**: Get states at specific file positions
+
+## Installation
+
+First, install `pyrocq-server` (requires Rocq 9.3 or later). The easiest way is to use the [opam](https://opam.ocaml.org/) package manager to manage ocaml and rocq dependencies.
+
+```bash
+opam pin add pyrocq https://github.com/llm4rocq/pyrocq.git
+```
+
+You can then install pyrocq directly from github.
+
+```bash
+pip install git+https://github.com/llm4rocq/pyrocq.git
+```
+
+### Development Installation
+
+We recommend using uv for the python part.
+```bash
+cd pyrocq
+opam switch create . ocaml-base-compiler.5.3.0 --no-install
+opam install . --deps-only --with-dev-setup
+eval $(opam env)
+dune build
+dune install
+uv sync
+```
+
+## Quick Start
+
+Pyrocq starts `pyrocq-server` as a subprocess and communicates with it over stdio:
+
+```python
+from pyrocq import Pyrocq
+
+with Pyrocq() as client:
+    # Start a proof
+    state = client.start("./examples/foo.v", "addnC")
+    print(f"Initial state: {state.st}, finished: {state.proof_finished}")
+
+    # Execute tactics step by step
+    state = client.run(state, "induction n.")
+    state = client.run(state, "auto.")
+
+    # Check current goals
+    goals = client.goals(state)
+    print(f"Current goals: {len(goals)}")
+```
+
+You can quickly try this example with:
+
+```bash
+uv run python examples/foo.py
+```
+
+## API Overview
+
+### Core Methods
+
+- **`start(file, theorem)`**: Begin a proof session
+- **`run(state, command)`**: Execute tactics or commands
+- **`goals(state)`**: Get current proof goals
+
+### Advanced Features
+
+- **`get_root_state(file)`**: Get initial document state
+- **`complete_goals(state)`**: Get all goals (focused, unfocused, shelved, given up)
+- **`state_hash(state)`**: Get state hash
+- **`toc(file)`**: Get table of contents
+- **`get_state_at_pos(file, line, char)`**: Get proof state at position
+- **`release(states)`**: Free proof states
+
+### Working with Feedback
+
+All commands return states with feedback containing Rocq messages:
+
+```python
+state = client.run(state, "Search nat.")
+for level, message in state.feedback:
+    print(f"Level {level}: {message}")
+```
+
+## Testing
+
+First install dev dependencies for testing:
+
+```bash
+uv sync --dev
+```
+
+You can launch all the tests with pytest:
+
+```bash
+uv run pytest -v .
+```
+
+**Note:** Tests require `pyrocq-server` to be built (`dune build`) or available in PATH.
+
+## Development
+
+### Protocol
+
+We use [atdpy](https://atd.readthedocs.io/en/latest/atdpy.html) to automatically generate serializers/deserializers from protocol type definitions. The same type definitions generate the OCaml code of `pyrocq-server` with [atdgen](https://atd.readthedocs.io/en/latest/atdgen.html).
+
+To add a new method:
+
+1. Add type definitions in `protocol.atd`
+2. Run `dune build` to generate `protocol.py` and the server code
+3. Update `server/main.ml` and `client.py` with the new method
+
+## Troubleshooting
+
+### Common Issues
+
+**Subprocess Errors**
+- Ensure `pyrocq-server` command is available in PATH: `which pyrocq-server`
+- Or set `PYROCQ_SERVER` to the path of the binary
+- Check that the `pyrocq-server` process can access your Rocq files
+
+**File Path Issues**
+- Use absolute paths or ensure working directory is correct
+- Check file exists and has proper Rocq syntax
+- Ensure workspace is set correctly with `client.set_workspace()`
+
+**Installation Issues**
+- Ensure `pyrocq-server` is built against the same Rocq version as the libraries you use
+- Verify installation: `pyrocq-server --help`
