@@ -285,7 +285,7 @@ let handlers : Methods.handlers =
          let d = doc p.file in
          match Doc.find_theorem ?budget:(budget p.timeout) d p.thm with
          | None -> fail theorem_not_found (Printf.sprintf "Theorem not found: %s" p.thm)
-         | Some { error = Some m; _ } -> fail rocq_error m
+         | Some { error = Some (_, _, m); _ } -> fail rocq_error m
          | Some s -> state (sentence_state d s));
     run =
       (fun p ->

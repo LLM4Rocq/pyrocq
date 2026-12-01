@@ -30,8 +30,9 @@ type range = {
   end <ocaml name="end_">: position;
 }
 
-(* An error of a sentence of a document: the sentence's range, and the
-   error message. *)
+(* An error of a sentence of a document: its range (the location Rocq
+   gives the error, e.g. the failing term or the offending token, else the
+   whole sentence), and the error message. *)
 type diagnostic = {
   range: range;
   message: string;

@@ -23,7 +23,7 @@ type sentence = {
   ep : int;
   vc : V.vernac_control option;   (* None: syntax error *)
   after : Vernacstate.t;          (* state after; the state before on error *)
-  error : string option;
+  error : (int * int * string) option;  (* its range [bp, ep), message *)
   feedback : (int * string) list;
   deps : Rocq.dep list;           (* the libraries it loaded, or failed to *)
   mutable id : int option;        (* state id, once handed out *)
@@ -127,6 +127,15 @@ let update old ~text =
   t.root_id <- old.root_id;
   t
 
+(* The error [iexn] of the sentence [bp, ep): its range, the error's own
+   location when it has one within the sentence, else the sentence's. *)
+let error t ~bp ~ep ((_, info) as iexn) =
+  let msg = Rocq.error_message iexn in
+  match Loc.get_loc info with
+  | Some l when l.Loc.fname = source t && bp <= l.bp && l.bp < l.ep && l.ep <= ep ->
+    (l.bp, l.ep, msg)
+  | _ -> (bp, ep, msg)
+
 (* ------------------------------------------------------------------------ *)
 (* Interrupted sentences                                                    *)
 
@@ -174,7 +183,8 @@ let step ?budget t =
      | Rocq.Syntax_error (loc, iexn) ->
        Dynarray.add_last t.sentences
          { bp = loc.Loc.bp; ep = loc.Loc.ep; vc = None; after = t.last;
-           error = Some (Rocq.error_message iexn); feedback = []; deps = []; id = None };
+           error = Some (error t ~bp:loc.Loc.bp ~ep:loc.Loc.ep iexn); feedback = []; deps = [];
+           id = None };
        (* No progress: give up on the rest rather than loop. *)
        if (Procq.Parsable.loc pa).Loc.ep <= before then t.pa <- None
      | Rocq.Sentence (loc, vc) ->
@@ -185,7 +195,8 @@ let step ?budget t =
        let after, error =
          match r with
          | Ok st -> (st, None)
-         | Error iexn -> (recover ?budget t t.last vc, Some (Rocq.error_message iexn))
+         | Error iexn ->
+           (recover ?budget t t.last vc, Some (error t ~bp:loc.Loc.bp ~ep:loc.Loc.ep iexn))
        in
        t.last <- after;
        Dynarray.add_last t.sentences
@@ -236,13 +247,13 @@ let sentence_at ?budget t off =
   !r
 
 (* The errors of the sentences up to [s] (included), in order:
-   (bp, ep, message). *)
+   (bp, ep, message), [bp, ep) the error's range. *)
 let errors_upto t s =
   let r = ref [] and stop = ref false in
   Dynarray.iter
     (fun x ->
        if not !stop then begin
-         Stdlib.Option.iter (fun m -> r := (x.bp, x.ep, m) :: !r) x.error;
+         Stdlib.Option.iter (fun e -> r := e :: !r) x.error;
          stop := x == s
        end)
     t.sentences;

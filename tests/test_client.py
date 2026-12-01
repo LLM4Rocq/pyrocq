@@ -519,9 +519,10 @@ def test_document_states_report_earlier_errors(rocq):
     lines = [(d.range.start.line, d.range.start.character) for d in s.diagnostics]
     assert lines == [(15, 4), (16, 2), (17, 0)]
     assert "bad_tac" in s.diagnostics[0].message
+    # The range of the error itself: "bad_tac", without the ".".
     assert (s.diagnostics[0].range.end.line, s.diagnostics[0].range.end.character) == (
         15,
-        12,
+        11,
     )
     # States of run report none.
     assert rocq.run(s, "Check 1.").diagnostics == []
@@ -730,3 +731,29 @@ def test_failed_require_is_retried_once_a_dependency_reappears(tmp_path):
         s = client.start(str(use), "t")
         assert s.diagnostics == []
         client.run(s, "reflexivity.")
+
+
+ERRORS = (
+    "Goal True /\\ True.\n"
+    "Proof.\n"
+    "  split. exact 0.\n"
+    "  exact (I I).\n"
+    "  Fail idtac.\n"
+    "Check (1 + ).\n"
+)
+
+
+def test_diagnostics_have_the_range_of_the_error(rocq, tmp_path):
+    p = tmp_path / "errors.v"
+    p.write_text(ERRORS)
+    lines = ERRORS.splitlines()
+    s = rocq.get_state_at_pos(str(p), 10, 0)
+
+    def text(d):
+        assert d.range.start.line == d.range.end.line
+        line = lines[d.range.start.line]
+        return line[d.range.start.character : d.range.end.character]
+
+    # The failing term, not the whole sentence; the whole sentence when the
+    # error has no location of its own; the offending token of a syntax error.
+    assert [text(d) for d in s.diagnostics] == ["0", "I I", "Fail idtac.", ")"]

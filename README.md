@@ -120,7 +120,7 @@ for level, message in state.feedback:
     print(f"Level {level}: {message}")
 ```
 
-States of a document (from `start`, `get_state_at_pos`, `get_root_state`) also carry `diagnostics`: the errors of the document's sentences up to that state (the document carries on after an error, as coq-lsp does), each with its range and message:
+States of a document (from `start`, `get_state_at_pos`, `get_root_state`) also carry `diagnostics`: the errors of the document's sentences up to that state (the document carries on after an error, as coq-lsp does), each with its range (the failing term or tactic when Rocq locates the error, else the whole sentence) and message:
 
 ```python
 state = client.get_state_at_pos("./examples/foo.v", 10, 0)
