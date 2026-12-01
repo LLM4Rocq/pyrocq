@@ -12,6 +12,8 @@
    - [abbreviation_name e]: the name an abbreviation ("Notation f := ...")
      declares, when [e] is one
    - [is_redirect flag]: whether a control flag is "Redirect"
+   - [synterp_ref ~name v]: a reference in the summary of the syntactic
+     stage (saved with every state), initially [v]: its getter and setter
    - [silenced_warnings]: warnings coq-lsp's petanque never reported, turned
      off in every document so clients see the same feedback across versions *)
 
@@ -115,6 +117,22 @@ let is_redirect (f : Vernacexpr.control_flag) =
       {|
 let is_redirect (f : Vernacexpr.control_flag) =
   match f with ControlRedirect _ -> true | _ -> false
+|};
+
+  (* Summary.ref returns an abstract Summary.Ref.t (Rocq master). *)
+  if since (9, 4) then
+    print_string
+      {|
+let synterp_ref ~name v =
+  let r = Summary.ref ~stage:Summary.Stage.Synterp ~name v in
+  ((fun () -> Summary.Ref.get r), Summary.Ref.set r)
+|}
+  else
+    print_string
+      {|
+let synterp_ref ~name v =
+  let r = Summary.ref ~stage:Summary.Stage.Synterp ~name v in
+  ((fun () -> !r), ( := ) r)
 |};
 
   (* 9.3 warns when a proof does not start with "Proof." -- every proof run

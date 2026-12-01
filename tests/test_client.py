@@ -310,6 +310,84 @@ def test_recompiled_library_is_reloaded(tmp_path):
         assert "= 1" in client.run(s, "Eval compute in v.").feedback[0][1]
 
 
+def opaque_library(ws: Path, value: int, extra: bool = False) -> None:
+    """Compile L.X in *ws*: v := value, and an opaque proof p : v = v
+    (after another opaque proof q when *extra*)."""
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "_RocqProject").write_text("-Q . L\n")
+    q = "Lemma q : 7 = 7. Proof. exact (eq_refl 7). Qed.\n" if extra else ""
+    (ws / "X.v").write_text(
+        f"Definition v := {value}.\n{q}"
+        f"Lemma p : v = v. Proof. exact (eq_refl {value}). Qed.\n"
+    )
+    subprocess.run(
+        ["rocq", "c", "-Q", str(ws), "L", str(ws / "X.v")],
+        check=True,
+        capture_output=True,
+    )
+
+
+def printed_p(client, state):
+    out = client.run(state, "Set Printing All. Print p.").feedback
+    return [m for _, m in out if m.startswith("p =")]
+
+
+def proof_of(value):
+    return [f"p = @eq_refl nat {'(S ' * value}O{')' * value}\n     : @eq nat v v"]
+
+
+@rocq_compiler
+def test_opaque_proofs_of_same_library_name_in_two_workspaces(tmp_path):
+    # L.X is a different file in each workspace, with its opaque proof p at
+    # a different place in the file's table of opaque proofs.
+    a, b = tmp_path / "a", tmp_path / "b"
+    opaque_library(a, 1)
+    opaque_library(b, 2, extra=True)
+    (a / "a.v").write_text(
+        "Require Import L.X.\nDefinition k := 0.\nSet Printing All.\nPrint p.\n"
+    )
+    (b / "b.v").write_text("Require Import L.X.\n")
+    with Pyrocq(server=SERVER) as client:
+        client.set_workspace(str(a))
+        client.set_workspace(str(b))
+        sa = client.get_state_at_pos(str(a / "a.v"), 0, 0)
+        sb = client.get_state_at_pos(str(b / "b.v"), 0, 0)
+        for _ in range(2):
+            assert printed_p(client, sa) == proof_of(1)
+            assert printed_p(client, sb) == proof_of(2)
+        # The rest of a.v, checked after b.v loaded its L.X.
+        sb = client.get_state_at_pos(str(b / "b.v"), 0, 0)
+        assert printed_p(client, sb) == proof_of(2)
+        s = client.get_state_at_pos(str(a / "a.v"), 3, 0)
+        assert [m for _, m in s.feedback if m.startswith("p =")] == proof_of(1)
+        out = client.run(sa, "Print Assumptions p.").feedback
+        assert out[-1][1] == "Closed under the global context"
+
+
+@rocq_compiler
+def test_opaque_proofs_of_a_rebuilt_library(tmp_path):
+    ws = tmp_path / "ws"
+    opaque_library(ws, 1)
+    use = ws / "use.v"
+    use.write_text("Require Import L.X.\n")
+    with Pyrocq(server=SERVER, workspace=str(ws)) as client:
+        old = client.get_state_at_pos(str(use), 0, 0)
+        assert printed_p(client, old) == proof_of(1)
+        # Rebuilt with another opaque proof before p.
+        opaque_library(ws, 2, extra=True)
+        new = client.get_state_at_pos(str(use), 0, 0)
+        assert new.st != old.st
+        assert printed_p(client, new) == proof_of(2)
+        # The old state's proofs are gone from disk: commands on it are
+        # refused rather than answered from the new file.
+        for _ in range(2):
+            with pytest.raises(RocqError) as e:
+                printed_p(client, old)
+            assert e.value.code == ROCQ_ERROR
+            assert "has changed on disk" in e.value.message
+            assert printed_p(client, new) == proof_of(2)
+
+
 @rocq_compiler
 def test_failed_require_is_retried_once_the_library_exists(tmp_path):
     ws, use, compile_dep = dep_workspace(tmp_path)
