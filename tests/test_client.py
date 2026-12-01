@@ -644,6 +644,25 @@ def test_project_file_rocq_rejects(tmp_path, project):
         assert client.start(str(BASIC), "l1")
 
 
+def test_large_project_file(tmp_path):
+    # The arguments read from this file are larger than a pipe holds.
+    long = "d" * 100
+    lines = "".join(f"-Q {tmp_path}/{long}{i} Lib{i}\n" for i in range(1000))
+    (tmp_path / "_CoqProject").write_text(lines)
+    with Pyrocq(server=SERVER) as client:
+        t = time.monotonic()
+        client.query("set_workspace", {"dir": str(tmp_path)}, timeout=20)
+        assert time.monotonic() - t < 10
+        assert client.start(str(BASIC), "l1")
+        # Still an error when invalid, and the server stays usable.
+        (tmp_path / "_CoqProject").write_text(lines + "-Q\n")
+        with pytest.raises(RocqError) as e:
+            client.query("set_workspace", {"dir": str(tmp_path)}, timeout=20)
+        assert e.value.code == INVALID_PARAMS
+        assert "_CoqProject" in e.value.message
+        assert client.start(str(BASIC), "l1")
+
+
 MODULES = (
     "Module A.\n"
     "Lemma foo : True.\n"

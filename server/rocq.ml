@@ -69,6 +69,39 @@ let () =
    process: the arguments for Rocq and the warnings reading it gave, or why
    it cannot be used. The child sends back its result marshalled over a
    pipe; when it exits instead, what it printed is the reason. *)
+
+(* The contents of [fds], each read to end of file, concurrently: a writer
+   blocked on a full pipe never waits for a reader blocked on another. *)
+let read_to_end fds =
+  let bufs = List.map (fun fd -> (fd, Buffer.create 4096)) fds in
+  let chunk = Bytes.create 65536 in
+  let rec loop pending =
+    if pending <> [] then begin
+      let ready =
+        match Unix.select pending [] [] (-1.) with
+        | r, _, _ -> r
+        | exception Unix.Unix_error (Unix.EINTR, _, _) -> []
+      in
+      let finished fd =
+        match Unix.read fd chunk 0 (Bytes.length chunk) with
+        | 0 -> true
+        | n ->
+          Buffer.add_subbytes (List.assoc fd bufs) chunk 0 n;
+          false
+        | exception Unix.Unix_error (Unix.EINTR, _, _) -> false
+      in
+      let eof = List.filter finished ready in
+      loop (List.filter (fun fd -> not (List.mem fd eof)) pending)
+    end
+  in
+  loop fds;
+  List.map (fun (_, b) -> Buffer.contents b) bufs
+
+let rec wait_child pid =
+  match Unix.waitpid [] pid with
+  | _ -> ()
+  | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait_child pid
+
 let read_project f : (string list * string list, string) result =
   (* [r]/[w]: the marshalled result; [pr]/[pw]: what the child prints. *)
   let r, w = Unix.pipe ~cloexec:true () in
@@ -97,23 +130,24 @@ let read_project f : (string list * string list, string) result =
   | pid ->
     Unix.close w;
     Unix.close pw;
-    (* Read what the child prints to the end first (the pipe closes when it
-       exits); its result is small and waits in the other pipe. *)
-    let pic = Unix.in_channel_of_descr pr in
-    let printed = In_channel.input_all pic in
-    close_in pic;
-    let ic = Unix.in_channel_of_descr r in
-    let result =
-      match (Marshal.from_channel ic : (string list * string list, string) result) with
-      | v -> Some v
-      | exception End_of_file -> None
+    (* Both pipes are read until the child closes them (when it exits): its
+       result can be larger than a pipe holds. The child is always reaped. *)
+    let marshalled, printed =
+      Fun.protect
+        ~finally:(fun () ->
+          Unix.close r;
+          Unix.close pr;
+          wait_child pid)
+        (fun () ->
+          match read_to_end [ r; pr ] with
+          | [ m; p ] -> (m, p)
+          | _ -> assert false)
     in
-    close_in ic;
-    ignore (Unix.waitpid [] pid);
-    match result with
-    | Some v -> v
-    | None ->
-      (* The child exited before answering: what Rocq printed is why. *)
+    match (Marshal.from_string marshalled 0 : (string list * string list, string) result) with
+    | v -> v
+    | exception (Failure _ | Invalid_argument _) ->
+      (* The child exited before answering in full: what Rocq printed is
+         why. *)
       let m = String.trim printed in
       Error (if m = "" then "the reader of project files exited" else m)
 
