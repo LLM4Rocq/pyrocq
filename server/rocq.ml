@@ -53,9 +53,9 @@ let init () =
 (* ------------------------------------------------------------------------ *)
 (* Workspaces                                                               *)
 
-(* A workspace: a directory and the Rocq options of the _RocqProject (or
-   _CoqProject) found by walking up from it. *)
-type workspace = { dir : string; opts : Coqargs.t }
+(* A workspace: a directory, the arguments of the _RocqProject (or
+   _CoqProject) found by walking up from it, and the Rocq options they set. *)
+type workspace = { dir : string; args : string list; opts : Coqargs.t }
 
 (* Arguments of the project file above [dir], with relative directories
    made absolute against the project file's directory. *)
@@ -75,12 +75,13 @@ let project_args dir =
     fix (CoqProject_file.coqtop_args_from_project p)
   | None, None -> []
 
-let workspace dir =
+(* The workspace of [dir], given the arguments of its project file. *)
+let workspace ~args dir =
   ignore (init ());
-  let opts = parse_args (project_args dir) in
+  let opts = parse_args args in
   (* OCaml plugin directories (-I) cannot be removed again: they accumulate. *)
   List.iter Mltop.add_ml_dir opts.Coqargs.pre.ml_includes;
-  { dir; opts }
+  { dir; args; opts }
 
 (* The load path is global to the process, not part of a state: before
    running anything for a workspace, make it exactly Rocq's own entries plus

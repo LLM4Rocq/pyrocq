@@ -348,3 +348,30 @@ def test_column_past_end_of_line_stays_on_the_line(rocq):
     s = rocq.get_state_at_pos(str(BASIC), 9, 100)
     assert rocq.complete_goals(s) is None
     rocq.run(s, "Check a.")
+
+
+@rocq_compiler
+def test_set_workspace_rereads_the_project_file(tmp_path):
+    lib = tmp_path / "Lib.v"
+    lib.write_text("Definition v := 1.\n")
+    project = tmp_path / "_RocqProject"
+
+    def compile_as(logical):
+        project.write_text(f"-Q . {logical}\n")
+        subprocess.run(
+            ["rocq", "c", "-Q", str(tmp_path), logical, str(lib)],
+            check=True,
+            capture_output=True,
+        )
+
+    use = tmp_path / "Use.v"
+    use.write_text("From B Require Import Lib.\nLemma u : v = 1.\nProof.\n")
+    compile_as("A")
+    with Pyrocq(server=SERVER) as client:
+        client.set_workspace(str(tmp_path))
+        with pytest.raises(RocqError):
+            client.run(client.get_root_state(str(use)), "From B Require Import Lib.")
+        compile_as("B")
+        client.set_workspace(str(tmp_path))
+        s = client.start(str(use), "u")
+        assert goal_types(client, s) == ["v = 1"]

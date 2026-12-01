@@ -81,17 +81,23 @@ let absolute p = if Filename.is_relative p then Filename.concat origin p else p
 (* Workspaces registered by set_workspace, and the last one set. A file
    belongs to the registered workspace whose directory contains it (the
    deepest one), else to the last one set, as with petanque. Several
-   workspaces live side by side: switching never invalidates a state. *)
+   workspaces live side by side: switching never invalidates a state.
+
+   The project file is read again by every set_workspace: when its
+   arguments changed, a new workspace replaces the old one (the documents
+   of the old one are checked again on their next use; its states keep
+   their load path). *)
 let workspaces : (string, Rocq.workspace) Hashtbl.t = Hashtbl.create 8
 let current : Rocq.workspace option ref = ref None
 
 let set_workspace dir =
   let dir = absolute dir in
+  let args = Rocq.project_args dir in
   let ws =
     match Hashtbl.find_opt workspaces dir with
-    | Some ws -> ws
-    | None ->
-      let ws = Rocq.workspace dir in
+    | Some ws when ws.args = args -> ws
+    | _ ->
+      let ws = Rocq.workspace ~args dir in
       Hashtbl.replace workspaces dir ws;
       ws
   in
