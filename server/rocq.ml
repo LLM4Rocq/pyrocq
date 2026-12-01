@@ -510,15 +510,21 @@ let top_proof (st : Vernacstate.t) =
 
 let proof_data st = Option.map (fun p -> Proof.data (Declare.Proof.get p)) (top_proof st)
 
-(* True when no proof is open, or the open proof has no goal left: none
-   focused, unfocused, shelved or given up. Then Qed succeeds (modulo the
-   universe and guard checks it does). *)
+(* True when no proof is open, or when the open one can be closed: what
+   Qed checks (Declare.prepare_proof), that no goal is left, focused or
+   not, and every "{" is closed, and also that no goal is shelved or given
+   up (which Qed rejects and Admitted accepts). Qed may still
+   fail on the universe and guard checks it does. *)
 let proof_finished st =
-  match proof_data st with
+  match top_proof st with
   | None -> true
-  | Some d ->
-    d.goals = []
-    && List.for_all (fun (l, r) -> l = [] && r = []) d.stack
+  | Some p ->
+    let p = Declare.Proof.get p in
+    let d = Proof.data p in
+    Proof.is_done p
+    && (match Proof.unfocus_all p with
+        | _ -> true
+        | exception e when CErrors.noncritical e -> false)
     && List.for_all (fun e -> not (Evd.is_undefined d.sigma e)) (Evd.shelf d.sigma)
     && Evar.Set.is_empty (Evd.given_up d.sigma)
 

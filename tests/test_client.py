@@ -683,3 +683,14 @@ def test_start_wrong_qualifier(rocq, tmp_path, name):
     with pytest.raises(RocqError) as e:
         rocq.start(str(p), name)
     assert e.value.code == THEOREM_NOT_FOUND
+
+
+def test_proof_not_finished_inside_an_open_brace(rocq):
+    root = rocq.get_root_state(str(BASIC))
+    s = rocq.run(root, "Goal True. { exact I.")
+    assert goal_types(rocq, s) == []
+    assert not s.proof_finished  # Qed would fail: "}" is missing
+    assert rocq.run(s, "}").proof_finished
+    s = rocq.run(root, "Goal True /\\ True. split. - exact I.")
+    assert not s.proof_finished
+    assert rocq.run(s, "- exact I.").proof_finished

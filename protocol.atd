@@ -42,6 +42,8 @@ type diagnostic = {
    client: the server instance that produced the state. *)
 type state = {
   st: int;
+  (* No proof is open, or the open one can be closed: no goal left (none
+     shelved or given up) and every "{" closed. *)
   proof_finished: bool;
   (* Messages printed while producing the state: (severity, text), with
      severity 1 error, 2 warning, 3 notice, 4 info, 5 debug. *)
