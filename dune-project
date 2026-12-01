@@ -19,8 +19,9 @@
  (description
   "pyrocq-server checks Rocq documents sentence by sentence, keeps the state after each sentence, and runs commands on those states. It is the backend of the pyrocq Python client.")
  (depends
+  ; Dynarray needs OCaml >= 5.2, memprof-limits >= 5.3 (on OCaml 5).
   (ocaml
-   (>= 5.0))
+   (>= 5.3))
   (dune
    (>= 3.13))
   (rocq-runtime

@@ -20,7 +20,7 @@ Pyrocq covers what [rocq-mcp](https://github.com/LLM4Rocq/rocq-mcp) needs from [
 
 ## Installation
 
-First, install `pyrocq-server` (requires Rocq 9.0 or later). The easiest way is to use the [opam](https://opam.ocaml.org/) package manager to manage ocaml and rocq dependencies.
+First, install `pyrocq-server` (requires Rocq 9.0 or later). The easiest way is to use the [opam](https://opam.ocaml.org/) package manager to manage ocaml and rocq dependencies. `pyrocq-server` requires OCaml >= 5.3 (any Rocq 9.x installs with it).
 
 ```bash
 opam pin add pyrocq https://github.com/llm4rocq/pyrocq.git
