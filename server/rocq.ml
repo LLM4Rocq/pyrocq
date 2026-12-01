@@ -63,53 +63,69 @@ let () =
     | Bad_project (f, m) -> Some Pp.(str "invalid project file " ++ str f ++ str ": " ++ str m)
     | _ -> None)
 
-(* Rocq's own parser of command-line options exits the process on a
-   malformed option (say "-arg -w" without its value): try it in a child
-   process first. The error message, if any. *)
-let check_options args =
+(* Rocq's readers of project files and of command-line options exit the
+   process on some errors (say a bare "-impredicative-set" in the file, or
+   "-arg -w" without its value). Read the project file [f] in a child
+   process: the arguments for Rocq and the warnings reading it gave, or why
+   it cannot be used. The child sends back its result marshalled over a
+   pipe; when it exits instead, what it printed is the reason. *)
+let read_project f : (string list * string list, string) result =
   let r, w = Unix.pipe ~cloexec:true () in
+  let out = Filename.temp_file "pyrocq" ".err" in
   match Unix.fork () with
   | 0 ->
-    Unix.dup2 w Unix.stdout;
-    Unix.dup2 w Unix.stderr;
-    (try ignore (Coqargs.parse_args ~init:Coqargs.default args) with
-     | e -> prerr_endline (Printexc.to_string e); Unix._exit 2);
+    let fd = Unix.openfile out [ Unix.O_WRONLY; Unix.O_TRUNC ] 0 in
+    Unix.dup2 fd Unix.stdout;
+    Unix.dup2 fd Unix.stderr;
+    let result =
+      try
+        let warnings = ref [] in
+        let warning_fn m = warnings := (f ^ ": " ^ m) :: !warnings in
+        let p = CoqProject_file.read_project_file ~warning_fn f in
+        (* Directories come out absolute and canonical. *)
+        let args = CoqProject_file.coqtop_args_from_project p in
+        ignore (Coqargs.parse_args ~init:Coqargs.default args);
+        Ok (args, List.rev !warnings)
+      with
+      | CoqProject_file.Parsing_error m | CoqProject_file.UnableToOpenProjectFile m -> Error m
+      | e -> Error (Pp.string_of_ppcmds (CErrors.print e))
+    in
+    let oc = Unix.out_channel_of_descr w in
+    Marshal.to_channel oc (result : (string list * string list, string) result) [];
+    close_out oc;
     Unix._exit 0
   | pid ->
     Unix.close w;
     let ic = Unix.in_channel_of_descr r in
-    let out = In_channel.input_all ic in
+    let result =
+      match (Marshal.from_channel ic : (string list * string list, string) result) with
+      | v -> Some v
+      | exception End_of_file -> None
+    in
     close_in ic;
-    (match snd (Unix.waitpid [] pid) with
-     | Unix.WEXITED 0 -> None
-     | _ -> Some (String.trim out))
+    ignore (Unix.waitpid [] pid);
+    let printed = try In_channel.with_open_bin out In_channel.input_all with Sys_error _ -> "" in
+    (try Sys.remove out with Sys_error _ -> ());
+    match result with
+    | Some v -> v
+    | None ->
+      let m = String.trim printed in
+      let e = "Error: " in
+      let m =
+        if String.starts_with ~prefix:e m then
+          String.sub m (String.length e) (String.length m - String.length e)
+        else m
+      in
+      Error (if m = "" then "the reader of project files exited" else m)
 
-(* Arguments of the project file above [dir], with relative directories
-   made absolute against the project file's directory, and the warnings
-   reading the file gave. Raises Bad_project when the file cannot be read
-   or used. *)
+(* Arguments of the project file above [dir] (directories made absolute),
+   and the warnings reading the file gave. Raises Bad_project when the file
+   cannot be read or used. *)
 let project_args dir =
   let find n = CoqProject_file.find_project_file ~from:dir ~projfile_name:n in
   match find "_RocqProject", find "_CoqProject" with
-  | Some f, _ | None, Some f ->
-    let base = Filename.dirname f in
-    let abs d = if Filename.is_relative d then Filename.concat base d else d in
-    let warnings = ref [] in
-    let warning_fn m = warnings := (f ^ ": " ^ m) :: !warnings in
-    let p =
-      try CoqProject_file.read_project_file ~warning_fn f with
-      | CoqProject_file.Parsing_error m | CoqProject_file.UnableToOpenProjectFile m ->
-        raise (Bad_project (f, m))
-    in
-    let rec fix = function
-      | ("-Q" | "-R" as o) :: d :: l :: tl -> o :: abs d :: l :: fix tl
-      | "-I" :: d :: tl -> "-I" :: abs d :: fix tl
-      | x :: tl -> x :: fix tl
-      | [] -> []
-    in
-    let args = fix (CoqProject_file.coqtop_args_from_project p) in
-    (match check_options args with Some m -> raise (Bad_project (f, m)) | None -> ());
-    (args, List.rev !warnings)
+  | Some f, _ | None, Some f -> (
+    match read_project f with Ok r -> r | Error m -> raise (Bad_project (f, m)))
   | None, None -> ([], [])
 
 (* The workspace of [dir], given the arguments of its project file and the

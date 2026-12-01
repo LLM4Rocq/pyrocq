@@ -618,3 +618,26 @@ def test_package_load_path_survives_workspace_switches(tmp_path, monkeypatch):
         client.start(str(BASIC), "l1")
         assert client.run(s, "Eval compute in w.").feedback[0][1].startswith("     = 7")
         client.run(client.get_root_state(str(use)), "From MyPkg Require Import Lib.")
+
+
+@pytest.mark.parametrize(
+    "project", ["-R . Foo\n-impredicative-set\n", "-docroot a\n-docroot b\n"]
+)
+def test_project_file_rocq_rejects(tmp_path, project):
+    # Rocq's reader of project files exits the process on these.
+    (tmp_path / "_CoqProject").write_text(project)
+    with Pyrocq(server=SERVER) as client:
+        with pytest.raises(RocqError) as e:
+            client.set_workspace(str(tmp_path))
+        assert e.value.code == INVALID_PARAMS
+        assert "_CoqProject" in e.value.message
+        assert client.start(str(BASIC), "l1")
+    # At startup (--workspace), the server stays up too: requests that
+    # need the workspace fail, others are answered.
+    with Pyrocq(server=SERVER, workspace=str(tmp_path)) as client:
+        for _ in range(2):
+            with pytest.raises(RocqError) as e:
+                client.start(str(BASIC), "l1")
+            assert e.value.code == INVALID_PARAMS
+        client.set_workspace(str(DATA))
+        assert client.start(str(BASIC), "l1")
