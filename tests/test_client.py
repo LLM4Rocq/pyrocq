@@ -424,3 +424,28 @@ def test_proof_not_finished_with_shelved_or_given_up_goals(rocq, tactic):
     assert not s.proof_finished
     done = rocq.run(root, "Goal True /\\ True. split. exact I. exact I.")
     assert done.proof_finished
+
+
+def test_document_states_report_earlier_errors(rocq):
+    assert rocq.get_root_state(str(BASIC)).diagnostics == []
+    assert rocq.start(str(BASIC), "l1").diagnostics == []
+    assert rocq.get_state_at_pos(str(BASIC), 14, 2).diagnostics == []
+    # After t2's Qed: bad_tac (line 15), the bullet that follows it, Qed.
+    s = rocq.get_state_at_pos(str(BASIC), 17, 0)
+    lines = [(d.range.start.line, d.range.start.character) for d in s.diagnostics]
+    assert lines == [(15, 4), (16, 2), (17, 0)]
+    assert "bad_tac" in s.diagnostics[0].message
+    assert (s.diagnostics[0].range.end.line, s.diagnostics[0].range.end.character) == (
+        15,
+        12,
+    )
+    # States of run report none.
+    assert rocq.run(s, "Check 1.").diagnostics == []
+
+
+def test_start_reports_earlier_errors(rocq, tmp_path):
+    p = tmp_path / "errs.v"
+    p.write_text("Definition x := undefined_thing.\nLemma k : True.\n")
+    (d,) = rocq.start(str(p), "k").diagnostics
+    assert (d.range.start.line, d.range.end.line) == (0, 0)
+    assert "undefined_thing" in d.message

@@ -48,20 +48,23 @@ let fail code msg = raise (Rpc_error (code, msg))
 (* States                                                                   *)
 
 (* A state, the workspace it belongs to (whose load path is active while
-   running commands on it), and what Rocq printed while producing it. *)
+   running commands on it), what Rocq printed while producing it, and for
+   a document state, the errors of the document up to it. *)
 type entry = {
   st : Vernacstate.t;
   ws : Rocq.workspace;
   finished : bool;
   feedback : (int * string) list;
+  diagnostics : P.diagnostic list;
 }
 
 let states : (int, entry) Hashtbl.t = Hashtbl.create 1024
 let next_id = ref 0
 
-let register ?(feedback = []) ~ws st =
+let register ?(feedback = []) ?(diagnostics = []) ~ws st =
   incr next_id;
-  Hashtbl.replace states !next_id { st; ws; finished = Rocq.proof_finished st; feedback };
+  Hashtbl.replace states !next_id
+    { st; ws; finished = Rocq.proof_finished st; feedback; diagnostics };
   !next_id
 
 let lookup id =
@@ -71,7 +74,8 @@ let lookup id =
 
 let state id : P.state =
   let e = lookup id in
-  { st = id; proof_finished = e.finished; feedback = e.feedback; generation = 0 }
+  { st = id; proof_finished = e.finished; feedback = e.feedback; diagnostics = e.diagnostics;
+    generation = 0 }
 
 (* ------------------------------------------------------------------------ *)
 (* Workspace and documents                                                  *)
@@ -146,11 +150,22 @@ let doc path =
    that the client released is registered again (under a new id). *)
 let live = function Some id when Hashtbl.mem states id -> Some id | _ -> None
 
+let position d off : P.position =
+  let line, character = Doc.position d off in
+  { line; character }
+
+let range d (bp, ep) : P.range = { start = position d bp; end_ = position d ep }
+
 let sentence_state (d : Doc.t) (s : Doc.sentence) =
   match live s.id with
   | Some id -> id
   | None ->
-    let id = register ~feedback:s.feedback ~ws:d.Doc.ws s.after in
+    let diagnostics =
+      List.map
+        (fun (bp, ep, message) : P.diagnostic -> { range = range d (bp, ep); message })
+        (Doc.errors_upto d s)
+    in
+    let id = register ~feedback:s.feedback ~diagnostics ~ws:d.Doc.ws s.after in
     s.id <- Some id;
     id
 
@@ -202,12 +217,6 @@ let goals st : P.goals_response =
        { goals = l g.focused; stack = List.map (fun (a, b) -> (l a, l b)) g.stack;
          shelf = l g.shelf; given_up = l g.given_up })
     (Rocq.goals st)
-
-let position d off : P.position =
-  let line, character = Doc.position d off in
-  { line; character }
-
-let range d (bp, ep) : P.range = { start = position d bp; end_ = position d ep }
 
 let rec toc_element d (e : Doc.toc_element) : P.toc_element =
   { name = { v = e.name; range = range d e.name_range };

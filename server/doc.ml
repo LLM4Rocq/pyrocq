@@ -190,6 +190,19 @@ let sentence_at ?budget t off =
   Dynarray.iter (fun s -> if s.bp <= off then r := Some s) t.sentences;
   !r
 
+(* The errors of the sentences up to [s] (included), in order:
+   (bp, ep, message). *)
+let errors_upto t s =
+  let r = ref [] and stop = ref false in
+  Dynarray.iter
+    (fun x ->
+       if not !stop then begin
+         Stdlib.Option.iter (fun m -> r := (x.bp, x.ep, m) :: !r) x.error;
+         stop := x == s
+       end)
+    t.sentences;
+  List.rev !r
+
 let base_name name =
   match String.rindex_opt name '.' with
   | Some i -> String.sub name (i + 1) (String.length name - i - 1)

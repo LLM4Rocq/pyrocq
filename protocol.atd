@@ -30,6 +30,13 @@ type range = {
   end <ocaml name="end_">: position;
 }
 
+(* An error of a sentence of a document: the sentence's range, and the
+   error message. *)
+type diagnostic = {
+  range: range;
+  message: string;
+}
+
 (* A state handed out by the server. States are immutable; [st] names one
    until it is released or the server exits. [generation] is set by the
    client: the server instance that produced the state. *)
@@ -39,6 +46,10 @@ type state = {
   (* Messages printed while producing the state: (severity, text), with
      severity 1 error, 2 warning, 3 notice, 4 info, 5 debug. *)
   ~feedback: (int * string) list;
+  (* For a state of a document (start, get_state_at_pos, get_root_state):
+     the errors of the document's sentences up to that state, in order (the
+     document carried on after each of them). Empty for the states of run. *)
+  ~diagnostics: diagnostic list;
   ~generation <python default="0">: int;
 }
 

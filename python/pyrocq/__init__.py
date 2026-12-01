@@ -13,6 +13,7 @@ from .client import (
     pp_goal,
 )
 from .protocol import (
+    Diagnostic,
     Goal,
     GoalHyp,
     Goals,
@@ -32,6 +33,7 @@ __all__ = [
     "THEOREM_NOT_FOUND",
     "TIMEOUT",
     "UNKNOWN_STATE",
+    "Diagnostic",
     "Goal",
     "GoalHyp",
     "Goals",

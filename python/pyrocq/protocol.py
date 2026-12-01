@@ -526,6 +526,38 @@ class StateHashParams:
 
 
 @dataclass
+class Diagnostic:
+    """Original type: diagnostic = { ... }
+    """
+
+    range: Range
+    message: str
+
+    @classmethod
+    def from_json(cls, x: Any) -> 'Diagnostic':
+        if isinstance(x, dict):
+            return cls(
+                range=Range.from_json(x['range']) if 'range' in x else _atd_missing_json_field('Diagnostic', 'range'),
+                message=_atd_read_string(x['message']) if 'message' in x else _atd_missing_json_field('Diagnostic', 'message'),
+            )
+        else:
+            _atd_bad_json('Diagnostic', x)
+
+    def to_json(self) -> Any:
+        res: Dict[str, Any] = {}
+        res['range'] = (lambda x: x.to_json())(self.range)
+        res['message'] = _atd_write_string(self.message)
+        return res
+
+    @classmethod
+    def from_json_string(cls, x: str) -> 'Diagnostic':
+        return cls.from_json(json.loads(x))
+
+    def to_json_string(self, **kw: Any) -> str:
+        return json.dumps(self.to_json(), **kw)
+
+
+@dataclass
 class State:
     """Original type: state = { ... }
     """
@@ -533,6 +565,7 @@ class State:
     st: int
     proof_finished: bool
     feedback: List[Tuple[int, str]] = field(default_factory=lambda: [])
+    diagnostics: List[Diagnostic] = field(default_factory=lambda: [])
     generation: int = field(default_factory=lambda: 0)
 
     @classmethod
@@ -542,6 +575,7 @@ class State:
                 st=_atd_read_int(x['st']) if 'st' in x else _atd_missing_json_field('State', 'st'),
                 proof_finished=_atd_read_bool(x['proof_finished']) if 'proof_finished' in x else _atd_missing_json_field('State', 'proof_finished'),
                 feedback=_atd_read_list((lambda x: (_atd_read_int(x[0]), _atd_read_string(x[1])) if isinstance(x, list) and len(x) == 2 else _atd_bad_json('array of length 2', x)))(x['feedback']) if 'feedback' in x else [],
+                diagnostics=_atd_read_list(Diagnostic.from_json)(x['diagnostics']) if 'diagnostics' in x else [],
                 generation=_atd_read_int(x['generation']) if 'generation' in x else 0,
             )
         else:
@@ -552,6 +586,7 @@ class State:
         res['st'] = _atd_write_int(self.st)
         res['proof_finished'] = _atd_write_bool(self.proof_finished)
         res['feedback'] = _atd_write_list((lambda x: [_atd_write_int(x[0]), _atd_write_string(x[1])] if isinstance(x, tuple) and len(x) == 2 else _atd_bad_python('tuple of length 2', x)))(self.feedback)
+        res['diagnostics'] = _atd_write_list((lambda x: x.to_json()))(self.diagnostics)
         res['generation'] = _atd_write_int(self.generation)
         return res
 
