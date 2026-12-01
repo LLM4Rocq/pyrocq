@@ -160,19 +160,14 @@ let activate ws =
     Coqinit.init_document ws.opts;
     active := Some ws
 
-(* The library name of [file], as coq-lsp computes it: the logical path of
-   its directory, then its base name. Top.<name> outside the load path. *)
+(* The library name of [file], as Rocq computes it: the logical path of
+   its directory (empty outside the load path), then its base name; when
+   the base name is not an identifier, the toplevel name of the options
+   (Top by default). *)
 let library_name ws file =
   activate ws;
-  let dir =
-    try Loadpath.logical (Loadpath.find_load_path (Filename.dirname file))
-    with Not_found -> Libnames.default_root_prefix
-  in
-  let base = Filename.remove_extension (Filename.basename file) in
-  match Names.Id.of_string base with
-  | id -> Libnames.add_dirpath_suffix dir id
-  | exception e when CErrors.noncritical e ->
-    Coqinit.dirpath_of_top ws.opts.config.logic.toplevel_name
+  try Coqinit.dirpath_of_top (Coqargs.TopPhysical file)
+  with e when CErrors.noncritical e -> Coqinit.dirpath_of_top ws.opts.config.logic.toplevel_name
 
 (* ------------------------------------------------------------------------ *)
 (* Files of loaded libraries                                                *)

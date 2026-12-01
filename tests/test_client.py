@@ -757,3 +757,11 @@ def test_diagnostics_have_the_range_of_the_error(rocq, tmp_path):
     # The failing term, not the whole sentence; the whole sentence when the
     # error has no location of its own; the offending token of a syntax error.
     assert [text(d) for d in s.diagnostics] == ["0", "I I", "Fail idtac.", ")"]
+
+
+def test_library_name_outside_the_load_path(rocq, tmp_path):
+    for name, expected in [("plain.v", "plain.k"), ("not-an-ident.v", "Top.k")]:
+        p = tmp_path / name
+        p.write_text("Definition k := 0.\n")
+        s = rocq.get_state_at_pos(str(p), 1, 0)
+        rocq.run(s, f"Check {expected}.")  # fails when not the full name
