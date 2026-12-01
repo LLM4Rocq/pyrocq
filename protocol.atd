@@ -187,7 +187,8 @@ type toc_params = {
 
 type toc_response = (string * toc_element list) list
 
-(* state_hash: a hash of the goals of [st]. *)
+(* state_hash: a hash of the goals of [st] (all of them, as printed): 62
+   bits of their MD5, so a non-negative int below 2^62. *)
 type state_hash_params = {
   st: int;
 }

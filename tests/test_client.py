@@ -694,3 +694,15 @@ def test_proof_not_finished_inside_an_open_brace(rocq):
     s = rocq.run(root, "Goal True /\\ True. split. - exact I.")
     assert not s.proof_finished
     assert rocq.run(s, "- exact I.").proof_finished
+
+
+def test_state_hash_is_wide(rocq):
+    s = rocq.start(str(BASIC), "l1")
+    same = rocq.run(rocq.get_root_state(str(BASIC)), "Lemma l1 (a : nat) : a + 0 = a.")
+    other = rocq.run(s, "rewrite Nat.add_0_r.")
+    h, h_same, h_other = (rocq.state_hash(x) for x in (s, same, other))
+    assert h == h_same
+    assert h != h_other
+    # 62 bits of MD5, not OCaml's 30-bit Hashtbl.hash.
+    assert all(0 <= x < 2**62 for x in (h, h_other))
+    assert max(h, h_other) >= 2**30

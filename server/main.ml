@@ -250,6 +250,11 @@ let goals st : P.goals_response =
          shelf = l g.shelf; given_up = l g.given_up })
     (Rocq.goals st)
 
+(* A hash of the goals of [st], as printed: 62 bits of their MD5. *)
+let state_hash st =
+  let d = Digest.string (J.string_of_goals_response (goals st)) in
+  Int64.to_int (String.get_int64_le d 0) land ((1 lsl 62) - 1)
+
 let rec toc_element d (e : Doc.toc_element) : P.toc_element =
   { name = { v = e.name; range = range d e.name_range };
     range = range d e.range; detail = e.detail; kind = e.kind;
@@ -302,7 +307,7 @@ let handlers : Methods.handlers =
          List.map
            (fun (name, elems) -> (name, List.map (toc_element d) elems))
            (Doc.toc ?budget:(budget p.timeout) d));
-    state_hash = (fun p -> Hashtbl.hash (J.string_of_goals_response (goals (lookup p.st).st)));
+    state_hash = (fun p -> state_hash (lookup p.st).st);
     release =
       (fun p ->
          List.iter (Hashtbl.remove states) p.states;
