@@ -46,6 +46,7 @@ ROCQ_ERROR = -32003
 TIMEOUT = -32004  # a request ran out of time (or memory) inside the server
 THEOREM_NOT_FOUND = -32006
 UNKNOWN_STATE = -32001
+INVALID_PARAMS = -32602  # e.g. a missing file, an invalid project file
 CLIENT_TIMEOUT = -33000
 SERVER_DIED = -33001
 
@@ -246,8 +247,8 @@ class Pyrocq:
         self.workspace = str(Path(dir).resolve())
         if self.process is None and self.generation == 0:
             self.connect()  # first use: start the server with --workspace
-        else:
-            self.call(Method.SET_WORKSPACE, SetWorkspaceParams(dir=self.workspace))
+        # Also on first use, so that an invalid project file raises here.
+        self.call(Method.SET_WORKSPACE, SetWorkspaceParams(dir=self.workspace))
 
     @staticmethod
     def _wait(timeout: Optional[float]) -> Optional[float]:

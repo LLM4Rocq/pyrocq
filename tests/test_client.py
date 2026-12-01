@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from pyrocq import (
+    INVALID_PARAMS,
     ROCQ_ERROR,
     SERVER_DIED,
     THEOREM_NOT_FOUND,
@@ -459,3 +460,15 @@ def test_states_of_another_client_are_refused():
             with pytest.raises(RocqError) as e:
                 b.goals(s)
             assert e.value.code == UNKNOWN_STATE
+
+
+@pytest.mark.parametrize("project", ["-Q\n", "-arg -w\n"])
+def test_malformed_project_file(tmp_path, project):
+    (tmp_path / "_RocqProject").write_text(project)
+    with Pyrocq(server=SERVER) as client:
+        with pytest.raises(RocqError) as e:
+            client.set_workspace(str(tmp_path))
+        assert e.value.code == INVALID_PARAMS
+        assert "_RocqProject" in e.value.message
+        # The server is still there.
+        assert client.start(str(BASIC), "l1")

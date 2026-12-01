@@ -57,22 +57,58 @@ let init () =
    _CoqProject) found by walking up from it, and the Rocq options they set. *)
 type workspace = { dir : string; args : string list; opts : Coqargs.t }
 
+(* A project file that Rocq cannot use: the file, and why. *)
+exception Bad_project of string * string
+
+let () =
+  CErrors.register_handler (function
+    | Bad_project (f, m) -> Some Pp.(str "invalid project file " ++ str f ++ str ": " ++ str m)
+    | _ -> None)
+
+(* Rocq's own parser of command-line options exits the process on a
+   malformed option (say "-arg -w" without its value): try it in a child
+   process first. The error message, if any. *)
+let check_options args =
+  let r, w = Unix.pipe ~cloexec:true () in
+  match Unix.fork () with
+  | 0 ->
+    Unix.dup2 w Unix.stdout;
+    Unix.dup2 w Unix.stderr;
+    (try ignore (Coqargs.parse_args ~init:Coqargs.default args) with
+     | e -> prerr_endline (Printexc.to_string e); Unix._exit 2);
+    Unix._exit 0
+  | pid ->
+    Unix.close w;
+    let ic = Unix.in_channel_of_descr r in
+    let out = In_channel.input_all ic in
+    close_in ic;
+    (match snd (Unix.waitpid [] pid) with
+     | Unix.WEXITED 0 -> None
+     | _ -> Some (String.trim out))
+
 (* Arguments of the project file above [dir], with relative directories
-   made absolute against the project file's directory. *)
+   made absolute against the project file's directory. Raises Bad_project
+   when the file cannot be read or used. *)
 let project_args dir =
   let find n = CoqProject_file.find_project_file ~from:dir ~projfile_name:n in
   match find "_RocqProject", find "_CoqProject" with
   | Some f, _ | None, Some f ->
     let base = Filename.dirname f in
     let abs d = if Filename.is_relative d then Filename.concat base d else d in
-    let p = CoqProject_file.read_project_file ~warning_fn:prerr_endline f in
+    let p =
+      try CoqProject_file.read_project_file ~warning_fn:prerr_endline f with
+      | CoqProject_file.Parsing_error m | CoqProject_file.UnableToOpenProjectFile m ->
+        raise (Bad_project (f, m))
+    in
     let rec fix = function
       | ("-Q" | "-R" as o) :: d :: l :: tl -> o :: abs d :: l :: fix tl
       | "-I" :: d :: tl -> "-I" :: abs d :: fix tl
       | x :: tl -> x :: fix tl
       | [] -> []
     in
-    fix (CoqProject_file.coqtop_args_from_project p)
+    let args = fix (CoqProject_file.coqtop_args_from_project p) in
+    (match check_options args with Some m -> raise (Bad_project (f, m)) | None -> ());
+    args
   | None, None -> []
 
 (* The workspace of [dir], given the arguments of its project file. *)

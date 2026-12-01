@@ -97,7 +97,10 @@ let current : Rocq.workspace option ref = ref None
 
 let set_workspace dir =
   let dir = absolute dir in
-  let args = Rocq.project_args dir in
+  let args =
+    try Rocq.project_args dir
+    with Rocq.Bad_project _ as e -> fail invalid_params (Rocq.error_message (Exninfo.capture e))
+  in
   let ws =
     match Hashtbl.find_opt workspaces dir with
     | Some ws when ws.args = args -> ws
@@ -340,5 +343,8 @@ let () =
   List.iter
     (fun s -> Sys.set_signal s (Sys.Signal_handle (fun _ -> exit 0)))
     [ Sys.sigterm; Sys.sighup ];
-  (match !ws with Some d -> set_workspace d | None -> ());
+  (* A workspace that cannot be set fails every request that needs it. *)
+  (match !ws with
+   | Some d -> (try set_workspace d with Rpc_error (_, m) -> prerr_endline m)
+   | None -> ());
   serve ()
