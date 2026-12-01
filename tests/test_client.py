@@ -262,8 +262,9 @@ def test_library_name_from_load_path(tmp_path):
         assert "WsA.Use.value_is" in s.feedback[0][1]
 
 
-@rocq_compiler
-def test_recompiled_library_is_reloaded(tmp_path):
+def dep_workspace(tmp_path):
+    """A workspace mapping its directory to W, with Use.v requiring W.Dep
+    (not compiled), and a function compiling Dep.v with ``v := value``."""
     ws = tmp_path / "ws"
     ws.mkdir()
     (ws / "_RocqProject").write_text("-Q . W\n")
@@ -277,13 +278,19 @@ def test_recompiled_library_is_reloaded(tmp_path):
             capture_output=True,
         )
 
-    compile_dep(1)
     use.write_text(
         "Definition before := 0.\n"
         "From W Require Import Dep.\n"
         "Lemma t : v = 1.\n"
         "Proof.\n"
     )
+    return ws, use, compile_dep
+
+
+@rocq_compiler
+def test_recompiled_library_is_reloaded(tmp_path):
+    ws, use, compile_dep = dep_workspace(tmp_path)
+    compile_dep(1)
     with Pyrocq(server=SERVER, workspace=str(ws)) as client:
         s = client.start(str(use), "t")
         first = client.get_state_at_pos(str(use), 0, 0)
@@ -300,6 +307,41 @@ def test_recompiled_library_is_reloaded(tmp_path):
         assert client.get_state_at_pos(str(use), 0, 0).st == first.st
         # States handed out earlier are unaffected.
         assert "= 1" in client.run(s, "Eval compute in v.").feedback[0][1]
+
+
+@rocq_compiler
+def test_failed_require_is_retried_once_the_library_exists(tmp_path):
+    ws, use, compile_dep = dep_workspace(tmp_path)
+    with Pyrocq(server=SERVER, workspace=str(ws)) as client:
+        # Dep.vo does not exist: the Require fails, and so does the lemma.
+        with pytest.raises(RocqError):
+            client.start(str(use), "t")
+        (d,) = client.get_state_at_pos(str(use), 1, 0).diagnostics
+        assert "Dep" in d.message
+        # Still missing: the document is not checked again.
+        assert (
+            client.get_state_at_pos(str(use), 1, 0).st
+            == client.get_state_at_pos(str(use), 1, 0).st
+        )
+        compile_dep(1)
+        s = client.start(str(use), "t")
+        assert s.diagnostics == []
+        client.run(s, "reflexivity.")
+
+
+@rocq_compiler
+def test_failed_require_is_retried_once_the_library_is_replaced(tmp_path):
+    ws, use, compile_dep = dep_workspace(tmp_path)
+    compile_dep(1)
+    good = (ws / "Dep.vo").read_bytes()
+    (ws / "Dep.vo").write_bytes(b"not a compiled library\n")
+    with Pyrocq(server=SERVER, workspace=str(ws)) as client:
+        with pytest.raises(RocqError):
+            client.start(str(use), "t")
+        (ws / "Dep.vo").write_bytes(good)
+        s = client.start(str(use), "t")
+        assert s.diagnostics == []
+        client.run(s, "reflexivity.")
 
 
 # -- Regressions found by running rocq-mcp on pyrocq -------------------------

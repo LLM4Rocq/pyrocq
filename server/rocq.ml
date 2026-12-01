@@ -170,11 +170,22 @@ let stamp file =
   | s -> Some (s.st_ino, s.st_size, s.st_mtime)
   | exception Unix.Unix_error _ -> None
 
-(* A compiled library file (.vo, or .vos when Rocq loads those) and its
-   stamp when it was loaded. *)
-type library_file = string * stamp
+(* What a sentence depends on in the file system: a compiled library file
+   (.vo, or .vos when Rocq loads those) and its stamp when the sentence
+   was checked, or a library a failed Require named but the load path did
+   not resolve (the root of its "From", and its name). *)
+type dep =
+  | File of string * stamp
+  | Missing of Names.DirPath.t option * Libnames.qualid
 
-let changed ((file, st) : library_file) = stamp file <> st
+let file f = File (f, stamp f)
+
+(* Whether [dep] changed since it was recorded: a file was rewritten,
+   replaced or removed, or a missing library now resolves (in the load path
+   currently active). A stat or a lookup, no loading. *)
+let changed = function
+  | File (f, st) -> stamp f <> st
+  | Missing (root, qid) -> Result.is_ok (Loadpath.locate_qualified_library ?root qid)
 
 (* The libraries loaded in the current (global) state. *)
 let loaded_libraries () = Library.loaded_libraries ()
@@ -185,7 +196,7 @@ let loaded_libraries () = Library.loaded_libraries ()
    libraries means the same libraries. *)
 module Dirpaths = Set.Make (Names.DirPath)
 
-let new_library_files before : library_file list =
+let new_library_files before : dep list =
   let now = loaded_libraries () in
   if List.compare_lengths now before = 0 then []
   else
@@ -195,7 +206,7 @@ let new_library_files before : library_file list =
          if Dirpaths.mem d old then None
          else
            match Loadpath.locate_absolute_library d with
-           | Ok f -> Some (f, stamp f)
+           | Ok f -> Some (file f)
            | Error _ -> None)
       now
 
@@ -221,12 +232,17 @@ let document_root ws file =
 
 let collected : (Feedback.level * Pp.t) list ref = ref []
 
+(* The library files Rocq located while running the current sentence (it
+   reports each one before loading it). *)
+let located : string list ref = ref []
+
 let () =
   Feedback.warn_no_listeners := false;
   ignore
     (Feedback.add_feeder (fun fb ->
          match fb.Feedback.contents with
          | Feedback.Message (lvl, _, _, pp) -> collected := (lvl, pp) :: !collected
+         | Feedback.FileDependency (Some f, _) -> located := f :: !located
          | _ -> ()))
 
 (* LSP-style severities, as coq-lsp reports them. *)
@@ -383,6 +399,7 @@ let interrupted ((e, _) : Exninfo.iexn) =
    state or the error, and the messages Rocq printed meanwhile. *)
 let exec ?budget st vc =
   collected := [];
+  located := [];
   Flags.quiet := true;
   let run () = Vernacinterp.interp ~intern:Vernacinterp.fs_intern ~verbosely:true ~st vc in
   let r =
@@ -394,6 +411,33 @@ let exec ?budget st vc =
   let msgs = List.rev !collected in
   collected := [];
   r, msgs
+
+(* What a Require [vc] that just failed depends on, so that it is checked
+   again once that changes: the files Rocq located while running it (a
+   library that failed to load, or one of its dependencies), and each
+   library it names, as Rocq resolves it in the active load path: its file,
+   or the unresolved name. Nothing for other sentences. *)
+let failed_require_deps (vc : V.vernac_control) =
+  match vc.v.expr with
+  | VernacSynterp (VernacRequire (from, _, qids)) ->
+    let root =
+      Option.map
+        (fun q ->
+           let dir, id = Libnames.repr_qualid q in
+           Libnames.add_dirpath_suffix dir id)
+        from
+    in
+    let named (qid, _) =
+      match Loadpath.locate_qualified_library ?root qid with
+      | Ok (_, f) -> file f
+      | Error _ -> Missing (root, qid)
+    in
+    let files = List.sort_uniq String.compare !located in
+    List.map file files
+    @ List.filter
+        (function File (f, _) -> not (List.mem f files) | Missing _ -> true)
+        (List.map named qids)
+  | _ -> []
 
 let error_message ((e, info) : Exninfo.iexn) =
   pp_to_string (CErrors.iprint (e, info))

@@ -92,7 +92,7 @@ uv run python examples/foo.py
 
 ### Documents
 
-The server checks a file's sentences lazily, in order, and keeps the state after each one. On every request it re-reads the file: after an edit, the sentences before the first changed character keep their states. It also tracks the compiled libraries (`.vo`, or `.vos`) each sentence loaded: when one of them changed on disk (e.g. a dependency was recompiled), the file is checked again from the first sentence that loaded it. States already returned are never changed: a client holding one decides itself whether it is stale.
+The server checks a file's sentences lazily, in order, and keeps the state after each one. On every request it re-reads the file: after an edit, the sentences before the first changed character keep their states. It also tracks the compiled libraries (`.vo`, or `.vos`) each sentence loaded: when one of them changed on disk (e.g. a dependency was recompiled), the file is checked again from the first sentence that loaded it. Likewise, a `Require` that failed (library missing, or not loadable) is checked again once the library it names appears or its file changes. States already returned are never changed: a client holding one decides itself whether it is stale.
 
 ### Timeouts
 

@@ -8,9 +8,12 @@
 
    Each sentence also records the compiled library files (.vo, or .vos) it
    loaded, with their stamps (see [Rocq.stamp]); so does the root (Prelude).
-   When one of them changed on disk, [refresh] checks the document again
-   from the first sentence that loaded a changed file (from the root, for
-   the root's). States already handed out are unaffected. *)
+   A Require that failed records the files of the libraries it names, or
+   their names when the load path does not resolve them (see
+   [Rocq.failed_require_deps]). When one of them changed on disk (or a
+   missing library appeared), [refresh] checks the document again from the
+   first sentence concerned (from the root, for the root's). States already
+   handed out are unaffected. *)
 
 module V = Vernacexpr
 
@@ -21,7 +24,7 @@ type sentence = {
   after : Vernacstate.t;          (* state after; the state before on error *)
   error : string option;
   feedback : (int * string) list;
-  deps : Rocq.library_file list;  (* the libraries the sentence loaded *)
+  deps : Rocq.dep list;           (* the libraries it loaded, or failed to *)
   mutable id : int option;        (* state id, once handed out *)
 }
 
@@ -29,7 +32,7 @@ type t = {
   path : string;
   ws : Rocq.workspace;            (* the workspace the file belongs to *)
   root : Vernacstate.t;           (* the state before the first sentence *)
-  root_deps : Rocq.library_file list;     (* the libraries the root loaded *)
+  root_deps : Rocq.dep list;      (* the libraries the root loaded *)
   text : string;
   lines : int array;              (* byte offset of the start of each line *)
   sentences : sentence Dynarray.t;
@@ -178,7 +181,11 @@ let step ?budget t =
           the new state. *)
        let loaded = Rocq.loaded_libraries () in
        let r, msgs = exec ?budget t t.last vc in
-       let deps = match r with Ok _ -> Rocq.new_library_files loaded | Error _ -> [] in
+       let deps =
+         match r with
+         | Ok _ -> Rocq.new_library_files loaded
+         | Error _ -> Rocq.failed_require_deps vc
+       in
        let feedback = List.map (fun (l, pp) -> (Rocq.level_code l, Rocq.pp_to_string pp)) msgs in
        let after, error =
          match r with
@@ -193,14 +200,18 @@ let step ?budget t =
 (* [t] checked again where a library it loaded changed on disk: [t]
    itself, truncated before the first sentence that loaded a changed file,
    or a new document when the root's libraries changed. A stat per loaded
-   library file. *)
+   library file, a load path lookup per missing library. *)
 let refresh t =
-  if List.exists Rocq.changed t.root_deps then make ~ws:t.ws ~path:t.path ~text:t.text ()
+  let changed (d : Rocq.dep) =
+    (match d with Missing _ -> Rocq.activate t.ws | File _ -> ());
+    Rocq.changed d
+  in
+  if List.exists changed t.root_deps then make ~ws:t.ws ~path:t.path ~text:t.text ()
   else begin
     let n = Dynarray.length t.sentences in
     let rec first i =
       if i >= n then None
-      else if List.exists Rocq.changed (Dynarray.get t.sentences i).deps then Some i
+      else if List.exists changed (Dynarray.get t.sentences i).deps then Some i
       else first (i + 1)
     in
     (match first 0 with
