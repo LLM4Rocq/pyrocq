@@ -135,8 +135,12 @@ let doc path =
   Hashtbl.replace docs path d;
   d
 
+(* The ids of a document's states are cached in the document; a cached id
+   that the client released is registered again (under a new id). *)
+let live = function Some id when Hashtbl.mem states id -> Some id | _ -> None
+
 let sentence_state (d : Doc.t) (s : Doc.sentence) =
-  match s.id with
+  match live s.id with
   | Some id -> id
   | None ->
     let id = register ~feedback:s.feedback ~ws:d.Doc.ws s.after in
@@ -144,7 +148,7 @@ let sentence_state (d : Doc.t) (s : Doc.sentence) =
     id
 
 let root_state (d : Doc.t) =
-  match d.root_id with
+  match live d.root_id with
   | Some id -> id
   | None ->
     let id = register ~ws:d.ws d.root in

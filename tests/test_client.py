@@ -318,3 +318,23 @@ def test_server_version():
     assert out.returncode == 0
     assert out.stdout.startswith("pyrocq-server ")
     assert "(Rocq " in out.stdout
+
+
+# -- Regressions found by the audit ------------------------------------------
+
+
+def test_released_document_states_are_registered_again(rocq, tmp_path):
+    p = tmp_path / "release.v"
+    p.write_text(BASIC.read_text())
+    s = rocq.start(str(p), "l1")
+    root = rocq.get_root_state(str(p))
+    at = rocq.get_state_at_pos(str(p), 8, 7)
+    rocq.release([s, root, at])
+    s2 = rocq.start(str(p), "l1")
+    assert s2.st != s.st
+    assert goal_types(rocq, s2) == ["a + 0 = a"]
+    root2 = rocq.get_root_state(str(p))
+    assert root2.st != root.st
+    assert rocq.complete_goals(root2) is None
+    at2 = rocq.get_state_at_pos(str(p), 8, 7)
+    assert goal_types(rocq, at2) == ["a = a"]
