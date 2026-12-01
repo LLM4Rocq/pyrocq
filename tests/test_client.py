@@ -338,3 +338,13 @@ def test_released_document_states_are_registered_again(rocq, tmp_path):
     assert rocq.complete_goals(root2) is None
     at2 = rocq.get_state_at_pos(str(p), 8, 7)
     assert goal_types(rocq, at2) == ["a = a"]
+
+
+def test_column_past_end_of_line_stays_on_the_line(rocq):
+    # Line 8 is "  rewrite Nat.add_0_r. reflexivity.", line 9 "Qed.".
+    s = rocq.get_state_at_pos(str(BASIC), 8, 100)
+    assert goal_types(rocq, s) == []  # after reflexivity, proof still open
+    # Line 9 is "Qed.", line 10 "End S.": still inside the section.
+    s = rocq.get_state_at_pos(str(BASIC), 9, 100)
+    assert rocq.complete_goals(s) is None
+    rocq.run(s, "Check a.")

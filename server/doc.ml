@@ -55,12 +55,15 @@ let position t off =
   done;
   (line, !chars)
 
+(* The byte offset of a position. A character past the end of the line
+   stops at the end of the line's content (before its newline): it never
+   reaches the next line. *)
 let offset t ~line ~character =
   let n = Array.length t.lines in
   if line < 0 then 0
   else if line >= n then String.length t.text
   else
-    let stop = if line + 1 < n then t.lines.(line + 1) else String.length t.text in
+    let stop = if line + 1 < n then t.lines.(line + 1) - 1 else String.length t.text in
     let rec go i k =
       if i >= stop || k = 0 then i
       else
