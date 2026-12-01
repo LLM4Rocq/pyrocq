@@ -70,13 +70,13 @@ let () =
    it cannot be used. The child sends back its result marshalled over a
    pipe; when it exits instead, what it printed is the reason. *)
 let read_project f : (string list * string list, string) result =
+  (* [r]/[w]: the marshalled result; [pr]/[pw]: what the child prints. *)
   let r, w = Unix.pipe ~cloexec:true () in
-  let out = Filename.temp_file "pyrocq" ".err" in
+  let pr, pw = Unix.pipe ~cloexec:true () in
   match Unix.fork () with
   | 0 ->
-    let fd = Unix.openfile out [ Unix.O_WRONLY; Unix.O_TRUNC ] 0 in
-    Unix.dup2 fd Unix.stdout;
-    Unix.dup2 fd Unix.stderr;
+    Unix.dup2 pw Unix.stdout;
+    Unix.dup2 pw Unix.stderr;
     let result =
       try
         let warnings = ref [] in
@@ -96,6 +96,12 @@ let read_project f : (string list * string list, string) result =
     Unix._exit 0
   | pid ->
     Unix.close w;
+    Unix.close pw;
+    (* Read what the child prints to the end first (the pipe closes when it
+       exits); its result is small and waits in the other pipe. *)
+    let pic = Unix.in_channel_of_descr pr in
+    let printed = In_channel.input_all pic in
+    close_in pic;
     let ic = Unix.in_channel_of_descr r in
     let result =
       match (Marshal.from_channel ic : (string list * string list, string) result) with
@@ -104,18 +110,11 @@ let read_project f : (string list * string list, string) result =
     in
     close_in ic;
     ignore (Unix.waitpid [] pid);
-    let printed = try In_channel.with_open_bin out In_channel.input_all with Sys_error _ -> "" in
-    (try Sys.remove out with Sys_error _ -> ());
     match result with
     | Some v -> v
     | None ->
+      (* The child exited before answering: what Rocq printed is why. *)
       let m = String.trim printed in
-      let e = "Error: " in
-      let m =
-        if String.starts_with ~prefix:e m then
-          String.sub m (String.length e) (String.length m - String.length e)
-        else m
-      in
       Error (if m = "" then "the reader of project files exited" else m)
 
 (* Arguments of the project file above [dir] (directories made absolute),
