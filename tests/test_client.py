@@ -449,3 +449,13 @@ def test_start_reports_earlier_errors(rocq, tmp_path):
     (d,) = rocq.start(str(p), "k").diagnostics
     assert (d.range.start.line, d.range.end.line) == (0, 0)
     assert "undefined_thing" in d.message
+
+
+def test_states_of_another_client_are_refused():
+    with Pyrocq(server=SERVER, workspace=str(DATA)) as a:
+        with Pyrocq(server=SERVER, workspace=str(DATA)) as b:
+            assert a.generation != b.generation
+            s = a.start(str(BASIC), "l1")
+            with pytest.raises(RocqError) as e:
+                b.goals(s)
+            assert e.value.code == UNKNOWN_STATE

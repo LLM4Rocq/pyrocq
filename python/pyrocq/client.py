@@ -11,6 +11,7 @@ starts a new one; states of the dead server are then refused.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import select
@@ -47,6 +48,13 @@ THEOREM_NOT_FOUND = -32006
 UNKNOWN_STATE = -32001
 CLIENT_TIMEOUT = -33000
 SERVER_DIED = -33001
+
+
+# Generations number the servers started in this process, by any client:
+# a state carries the generation of its server, so a state of another
+# server (an earlier one of the same client, or another client's) is
+# refused instead of naming an unrelated state.
+_generations = itertools.count(1)
 
 
 class RocqError(Exception):
@@ -112,7 +120,7 @@ class Pyrocq:
             cwd=self.workspace,
         )
         self._buf = b""
-        self.generation += 1
+        self.generation = next(_generations)
 
     def close(self) -> None:
         p, self.process = self.process, None
@@ -209,13 +217,15 @@ class Pyrocq:
             )
 
     def _st(self, state: State) -> int:
-        """The server id of *state*; states of an earlier server are refused
-        (their ids would name unrelated states of the new one)."""
+        """The server id of *state*; states of another server (an earlier
+        one, or another client's) are refused: their ids would name
+        unrelated states of this one."""
         self._require_server()
         if state.generation != self.generation:
             raise RocqError(
                 UNKNOWN_STATE,
-                f"state {state.st} belongs to a previous pyrocq-server (restarted)",
+                f"state {state.st} belongs to another pyrocq-server "
+                "(restarted, or another client's)",
             )
         return state.st
 
