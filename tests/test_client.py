@@ -262,6 +262,46 @@ def test_library_name_from_load_path(tmp_path):
         assert "WsA.Use.value_is" in s.feedback[0][1]
 
 
+@rocq_compiler
+def test_recompiled_library_is_reloaded(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "_RocqProject").write_text("-Q . W\n")
+    dep, use = ws / "Dep.v", ws / "Use.v"
+
+    def compile_dep(value):
+        dep.write_text(f"Definition v := {value}.\n")
+        subprocess.run(
+            ["rocq", "c", "-Q", str(ws), "W", str(dep)],
+            check=True,
+            capture_output=True,
+        )
+
+    compile_dep(1)
+    use.write_text(
+        "Definition before := 0.\n"
+        "From W Require Import Dep.\n"
+        "Lemma t : v = 1.\n"
+        "Proof.\n"
+    )
+    with Pyrocq(server=SERVER, workspace=str(ws)) as client:
+        s = client.start(str(use), "t")
+        first = client.get_state_at_pos(str(use), 0, 0)
+        client.run(s, "reflexivity.")
+        # Nothing changed: the document is not checked again.
+        assert client.start(str(use), "t").st == s.st
+        compile_dep(2)
+        s2 = client.start(str(use), "t")
+        assert s2.st != s.st
+        assert "= 2" in client.run(s2, "Eval compute in v.").feedback[0][1]
+        with pytest.raises(RocqError):
+            client.run(s2, "reflexivity.")
+        # Sentences before the Require keep their states.
+        assert client.get_state_at_pos(str(use), 0, 0).st == first.st
+        # States handed out earlier are unaffected.
+        assert "= 1" in client.run(s, "Eval compute in v.").feedback[0][1]
+
+
 # -- Regressions found by running rocq-mcp on pyrocq -------------------------
 
 

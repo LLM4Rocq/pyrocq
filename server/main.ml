@@ -139,8 +139,8 @@ let doc path =
   let d =
     match Hashtbl.find_opt docs path with
     | Some d when d.Doc.ws != ws -> Doc.make ~ws ~path ~text ()
-    | Some d when d.Doc.text = text -> d
-    | Some d -> Doc.update d ~text
+    | Some d when d.Doc.text = text -> Doc.refresh d
+    | Some d -> Doc.refresh (Doc.update d ~text)
     | None -> Doc.make ~ws ~path ~text ()
   in
   Hashtbl.replace docs path d;

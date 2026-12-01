@@ -158,9 +158,51 @@ let library_name ws file =
   | exception e when CErrors.noncritical e ->
     Coqinit.dirpath_of_top ws.opts.config.logic.toplevel_name
 
+(* ------------------------------------------------------------------------ *)
+(* Files of loaded libraries                                                *)
+
+(* What identifies the contents of a file cheaply: its inode, size and
+   modification time; None when it is missing. *)
+type stamp = (int * int * float) option
+
+let stamp file =
+  match Unix.stat file with
+  | s -> Some (s.st_ino, s.st_size, s.st_mtime)
+  | exception Unix.Unix_error _ -> None
+
+(* A compiled library file (.vo, or .vos when Rocq loads those) and its
+   stamp when it was loaded. *)
+type library_file = string * stamp
+
+let changed ((file, st) : library_file) = stamp file <> st
+
+(* The libraries loaded in the current (global) state. *)
+let loaded_libraries () = Library.loaded_libraries ()
+
+(* The files of the libraries loaded in the current state that are not in
+   [before] (as given by [loaded_libraries]), found in the active load path
+   as Rocq finds them. Libraries are only ever added, so the same number of
+   libraries means the same libraries. *)
+module Dirpaths = Set.Make (Names.DirPath)
+
+let new_library_files before : library_file list =
+  let now = loaded_libraries () in
+  if List.compare_lengths now before = 0 then []
+  else
+    let old = Dirpaths.of_list before in
+    List.filter_map
+      (fun d ->
+         if Dirpaths.mem d old then None
+         else
+           match Loadpath.locate_absolute_library d with
+           | Ok f -> Some (f, stamp f)
+           | Error _ -> None)
+      now
+
 (* The state before the first sentence of [file] in workspace [ws]: Rocq's
    per-document initialisation (load path, kernel flags), then the library
-   of [file] is started (options, Prelude). *)
+   of [file] is started (options, Prelude). Also the files of the libraries
+   this loaded (Prelude). *)
 let document_root ws file =
   let base = init () in
   Vernacstate.unfreeze_full_state base;
@@ -172,7 +214,7 @@ let document_root ws file =
   if Compat.silenced_warnings <> [] then
     CWarnings.set_flags
       (String.concat "," (CWarnings.get_flags () :: List.map (( ^ ) "-") Compat.silenced_warnings));
-  Vernacstate.freeze_full_state ()
+  (Vernacstate.freeze_full_state (), new_library_files [])
 
 (* ------------------------------------------------------------------------ *)
 (* Messages printed by Rocq during a sentence                               *)

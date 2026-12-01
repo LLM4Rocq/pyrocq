@@ -90,6 +90,10 @@ uv run python examples/foo.py
 - **`get_state_at_pos(file, line, char)`**: Get proof state at position
 - **`release(states)`**: Free proof states
 
+### Documents
+
+The server checks a file's sentences lazily, in order, and keeps the state after each one. On every request it re-reads the file: after an edit, the sentences before the first changed character keep their states. It also tracks the compiled libraries (`.vo`, or `.vos`) each sentence loaded: when one of them changed on disk (e.g. a dependency was recompiled), the file is checked again from the first sentence that loaded it. States already returned are never changed: a client holding one decides itself whether it is stale.
+
 ### Timeouts
 
 `start`, `run`, `get_state_at_pos`, `get_root_state` and `toc` take an optional `timeout` (seconds): a budget for the whole request inside the server (unbounded by default). When it runs out, or when a sentence hits the memory limit (`PYROCQ_MEMORY_MB`, default 4096), the request raises `RocqError` with code `TIMEOUT` (-32004) and the server stays usable. A document sentence interrupted this way is not recorded: a later request checks it again. The client waits `timeout + 5` seconds before giving up on its own (`CLIENT_TIMEOUT`).

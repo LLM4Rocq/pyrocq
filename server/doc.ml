@@ -4,7 +4,13 @@
    does). When a file's text changes, the sentences that end before the first
    changed byte keep their states and checking resumes after them. A
    sentence whose check is interrupted (see [interrupt]) is not recorded:
-   it is checked again when next needed. *)
+   it is checked again when next needed.
+
+   Each sentence also records the compiled library files (.vo, or .vos) it
+   loaded, with their stamps (see [Rocq.stamp]); so does the root (Prelude).
+   When one of them changed on disk, [refresh] checks the document again
+   from the first sentence that loaded a changed file (from the root, for
+   the root's). States already handed out are unaffected. *)
 
 module V = Vernacexpr
 
@@ -15,6 +21,7 @@ type sentence = {
   after : Vernacstate.t;          (* state after; the state before on error *)
   error : string option;
   feedback : (int * string) list;
+  deps : Rocq.library_file list;  (* the libraries the sentence loaded *)
   mutable id : int option;        (* state id, once handed out *)
 }
 
@@ -22,6 +29,7 @@ type t = {
   path : string;
   ws : Rocq.workspace;            (* the workspace the file belongs to *)
   root : Vernacstate.t;           (* the state before the first sentence *)
+  root_deps : Rocq.library_file list;     (* the libraries the root loaded *)
   text : string;
   lines : int array;              (* byte offset of the start of each line *)
   sentences : sentence Dynarray.t;
@@ -85,9 +93,9 @@ let parsable_at t off =
   Procq.Parsable.make ~loc (Gramlib.Stream.of_string ~offset:off rest)
 
 let make ?root ~ws ~path ~text () =
-  let root = match root with Some r -> r | None -> Rocq.document_root ws path in
+  let root, root_deps = match root with Some r -> r | None -> Rocq.document_root ws path in
   let t =
-    { path; ws; root; text; lines = line_starts text; sentences = Dynarray.create ();
+    { path; ws; root; root_deps; text; lines = line_starts text; sentences = Dynarray.create ();
       pa = None; last = root; root_id = None } in
   t.pa <- Some (parsable_at t 0);
   t
@@ -98,7 +106,7 @@ let update old ~text =
   let n = min (String.length old.text) (String.length text) in
   let rec diff i = if i < n && old.text.[i] = text.[i] then diff (i + 1) else i in
   let d = diff 0 in
-  let t = make ~root:old.root ~ws:old.ws ~path:old.path ~text () in
+  let t = make ~root:(old.root, old.root_deps) ~ws:old.ws ~path:old.path ~text () in
   let keep = ref true in
   Dynarray.iter
     (fun s ->
@@ -162,11 +170,15 @@ let step ?budget t =
      | Rocq.Syntax_error (loc, iexn) ->
        Dynarray.add_last t.sentences
          { bp = loc.Loc.bp; ep = loc.Loc.ep; vc = None; after = t.last;
-           error = Some (Rocq.error_message iexn); feedback = []; id = None };
+           error = Some (Rocq.error_message iexn); feedback = []; deps = []; id = None };
        (* No progress: give up on the rest rather than loop. *)
        if (Procq.Parsable.loc pa).Loc.ep <= before then t.pa <- None
      | Rocq.Sentence (loc, vc) ->
+       (* [parse] left the global state at [t.last]; after a success, it is
+          the new state. *)
+       let loaded = Rocq.loaded_libraries () in
        let r, msgs = exec ?budget t t.last vc in
+       let deps = match r with Ok _ -> Rocq.new_library_files loaded | Error _ -> [] in
        let feedback = List.map (fun (l, pp) -> (Rocq.level_code l, Rocq.pp_to_string pp)) msgs in
        let after, error =
          match r with
@@ -175,8 +187,35 @@ let step ?budget t =
        in
        t.last <- after;
        Dynarray.add_last t.sentences
-         { bp = loc.Loc.bp; ep = loc.Loc.ep; vc = Some vc; after; error; feedback; id = None });
+         { bp = loc.Loc.bp; ep = loc.Loc.ep; vc = Some vc; after; error; feedback; deps; id = None });
     t.pa <> None
+
+(* [t] checked again where a library it loaded changed on disk: [t]
+   itself, truncated before the first sentence that loaded a changed file,
+   or a new document when the root's libraries changed. A stat per loaded
+   library file. *)
+let refresh t =
+  if List.exists Rocq.changed t.root_deps then make ~ws:t.ws ~path:t.path ~text:t.text ()
+  else begin
+    let n = Dynarray.length t.sentences in
+    let rec first i =
+      if i >= n then None
+      else if List.exists Rocq.changed (Dynarray.get t.sentences i).deps then Some i
+      else first (i + 1)
+    in
+    (match first 0 with
+     | None -> ()
+     | Some i ->
+       Dynarray.truncate t.sentences i;
+       (match Dynarray.find_last t.sentences with
+        | Some s ->
+          t.last <- s.after;
+          t.pa <- Some (parsable_at t s.ep)
+        | None ->
+          t.last <- t.root;
+          t.pa <- Some (parsable_at t 0)));
+    t
+  end
 
 let run_all ?budget t = while step ?budget t do () done
 
