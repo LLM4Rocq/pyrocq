@@ -1181,14 +1181,12 @@ class GetRootStateParams:
     """
 
     file: str
-    timeout: Optional[float] = None
 
     @classmethod
     def from_json(cls, x: Any) -> 'GetRootStateParams':
         if isinstance(x, dict):
             return cls(
                 file=_atd_read_string(x['file']) if 'file' in x else _atd_missing_json_field('GetRootStateParams', 'file'),
-                timeout=_atd_read_float(x['timeout']) if 'timeout' in x else None,
             )
         else:
             _atd_bad_json('GetRootStateParams', x)
@@ -1196,8 +1194,6 @@ class GetRootStateParams:
     def to_json(self) -> Any:
         res: Dict[str, Any] = {}
         res['file'] = _atd_write_string(self.file)
-        if self.timeout is not None:
-            res['timeout'] = _atd_write_float(self.timeout)
         return res
 
     @classmethod

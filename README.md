@@ -96,7 +96,7 @@ The server checks a file's sentences lazily, in order, and keeps the state after
 
 ### Timeouts
 
-`start`, `run`, `get_state_at_pos`, `get_root_state` and `toc` take an optional `timeout` (seconds): a budget for the whole request inside the server (unbounded by default). When it runs out, or when a sentence hits the memory limit (`PYROCQ_MEMORY_MB`, default 4096), the request raises `RocqError` with code `TIMEOUT` (-32004) and the server stays usable. A document sentence interrupted this way is not recorded: a later request checks it again. The client waits `timeout + 5` seconds before giving up on its own (`CLIENT_TIMEOUT`).
+`start`, `run`, `get_state_at_pos` and `toc` take an optional `timeout` (seconds): a budget for the whole request inside the server (unbounded by default). When it runs out, or when a sentence hits the memory limit (`PYROCQ_MEMORY_MB`, default 4096), the request raises `RocqError` with code `TIMEOUT` (-32004) and the server stays usable. A document sentence interrupted this way is not recorded: a later request checks it again. The client waits `timeout + 5` seconds before giving up on its own (`CLIENT_TIMEOUT`).
 
 ```python
 from pyrocq import TIMEOUT, RocqError

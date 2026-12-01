@@ -300,12 +300,11 @@ class Pyrocq:
         )
 
     def get_root_state(self, file: str, timeout: Optional[float] = None) -> State:
-        """The state before the first sentence of *file*.  *timeout*: as for
-        :meth:`start`."""
-        params = GetRootStateParams(file=self._file(file), timeout=timeout)
-        return self._state(
-            self.call(Method.GET_ROOT_STATE, params, self._wait(timeout))
-        )
+        """The state before the first sentence of *file*.  It checks no
+        sentence: *timeout* only bounds how long the client waits (as for
+        :meth:`goals`), not the work of the server."""
+        params = GetRootStateParams(file=self._file(file))
+        return self._state(self.call(Method.GET_ROOT_STATE, params, timeout))
 
     def toc(
         self, file: str, timeout: Optional[float] = None

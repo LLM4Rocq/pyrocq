@@ -120,9 +120,9 @@ type set_workspace_response = {
   ~warnings: string list;
 }
 
-(* Checking documents. start, get_state_at_pos, get_root_state and toc
-   check the sentences of [file] up to what they need, in order, keeping the
-   state after each one. [timeout] (seconds) is a budget for the whole
+(* Checking documents. start, get_state_at_pos and toc check the sentences
+   of [file] up to what they need, in order, keeping the state after each
+   one. [timeout] (seconds) is a budget for the whole
    request (unbounded when absent). When it runs out, or when a sentence
    hits the memory limit, the request fails with code -32004 (a message
    starting with "Timeout" for the budget), the server stays usable, and the
@@ -165,10 +165,10 @@ type get_state_at_pos_params = {
 
 type get_state_at_pos_response = state
 
-(* get_root_state: the state before the first sentence of [file]. *)
+(* get_root_state: the state before the first sentence of [file]. It
+   checks no sentence, so it takes no budget. *)
 type get_root_state_params = {
   file: string;
-  ?timeout: float option;
 }
 
 type get_root_state_response = state
