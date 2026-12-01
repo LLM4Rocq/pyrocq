@@ -641,3 +641,45 @@ def test_project_file_rocq_rejects(tmp_path, project):
             assert e.value.code == INVALID_PARAMS
         client.set_workspace(str(DATA))
         assert client.start(str(BASIC), "l1")
+
+
+MODULES = (
+    "Module A.\n"
+    "Lemma foo : True.\n"
+    "Proof. exact I. Qed.\n"
+    "End A.\n"
+    "Module B.\n"
+    "Lemma foo : 1 = 1.\n"
+    "Proof. reflexivity. Qed.\n"
+    "Module C.\n"
+    "Lemma foo : 2 = 2.\n"
+    "Proof. reflexivity. Qed.\n"
+    "End C.\n"
+    "End B.\n"
+)
+
+
+@pytest.mark.parametrize(
+    "name,goal",
+    [
+        ("foo", "True"),
+        ("A.foo", "True"),
+        ("B.foo", "1 = 1"),
+        ("C.foo", "2 = 2"),
+        ("B.C.foo", "2 = 2"),
+        ("mods.B.foo", "1 = 1"),
+    ],
+)
+def test_start_qualified_name(rocq, tmp_path, name, goal):
+    p = tmp_path / "mods.v"
+    p.write_text(MODULES)
+    assert goal_types(rocq, rocq.start(str(p), name)) == [goal]
+
+
+@pytest.mark.parametrize("name", ["D.foo", "A.C.foo", "C.B.foo", "B.bar"])
+def test_start_wrong_qualifier(rocq, tmp_path, name):
+    p = tmp_path / "mods.v"
+    p.write_text(MODULES)
+    with pytest.raises(RocqError) as e:
+        rocq.start(str(p), name)
+    assert e.value.code == THEOREM_NOT_FOUND

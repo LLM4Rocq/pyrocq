@@ -76,7 +76,7 @@ uv run python examples/foo.py
 
 ### Core Methods
 
-- **`start(file, theorem)`**: Begin a proof session
+- **`start(file, theorem)`**: Begin a proof session (*theorem* may be qualified by its enclosing modules, e.g. `"M.foo"`)
 - **`run(state, command)`**: Execute tactics or commands
 - **`goals(state)`**: Get current proof goals
 

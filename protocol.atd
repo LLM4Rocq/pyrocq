@@ -128,7 +128,10 @@ type set_workspace_response = {
    starting with "Timeout" for the budget), the server stays usable, and the
    sentence being checked is not recorded: a later request checks it again. *)
 
-(* start: the state right after the statement of [thm] in [file]. *)
+(* start: the state right after the statement of [thm] in [file]: the
+   first proof of that name. A qualified name ("M.thm") only matches a proof
+   declared in a module whose path ends with M (sections do not count);
+   none fails with code -32006. *)
 type start_params = {
   file: string;
   thm: string;

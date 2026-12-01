@@ -253,11 +253,6 @@ let errors_upto t s =
     t.sentences;
   List.rev !r
 
-let base_name name =
-  match String.rindex_opt name '.' with
-  | Some i -> String.sub name (i + 1) (String.length name - i - 1)
-  | None -> name
-
 let starts_proof_named name (vc : V.vernac_control) =
   match Vernac_classifier.classify_vernac vc with
   | Vernacextend.VtStartProof (_, ids) ->
@@ -265,11 +260,26 @@ let starts_proof_named name (vc : V.vernac_control) =
   | _ -> false
   | exception e when CErrors.noncritical e -> false
 
-(* The first sentence that opens a proof of [name] (a qualified name is
-   matched on its last component). *)
+(* The first sentence that opens a proof of [name]. A qualified name
+   ("M.foo") names the proof of foo declared in a module whose path ends
+   with M (the library's name included, sections excluded: the path of the
+   constant once declared). *)
 let find_theorem ?budget t name =
-  let name = base_name name in
-  let matches s = match s.vc with Some vc -> starts_proof_named name vc | None -> false in
+  let qual, id =
+    match Libnames.repr_qualid (Libnames.qualid_of_string name) with
+    | qual, id -> (qual, Names.Id.to_string id)
+    | exception e when CErrors.noncritical e -> (Names.DirPath.empty, name)
+  in
+  let declared_in_qual s =
+    Names.DirPath.is_empty qual
+    ||
+    (* The module path at the sentence: the same before and after it. *)
+    (Vernacstate.unfreeze_full_state s.after;
+     let dir, _ = Libnames.repr_path (Lib.make_path_except_section (Names.Id.of_string id)) in
+     Libnames.is_dirpath_suffix_of qual dir)
+  in
+  let matches s =
+    match s.vc with Some vc -> starts_proof_named id vc && declared_in_qual s | None -> false in
   let found = ref None in
   let i = ref 0 in
   let continue = ref true in
