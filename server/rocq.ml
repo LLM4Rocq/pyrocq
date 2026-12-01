@@ -187,6 +187,50 @@ let changed = function
   | File (f, st) -> stamp f <> st
   | Missing (root, qid) -> Result.is_ok (Loadpath.locate_qualified_library ?root qid)
 
+(* ------------------------------------------------------------------------ *)
+(* Loading compiled libraries                                               *)
+
+(* Rocq loads a library through an [intern] function that reads its .vo
+   from disk ([Vernacinterp.fs_intern]); every document (and every state
+   lineage) that requires it would read it again and keep its own copy.
+   [intern] reads each library file once per process instead: it keeps the
+   loaded library with the file and stamp it was read from, and returns it
+   again while the load path still resolves the library to that file and
+   the file is unchanged. A rebuilt file is read again (and replaces the
+   old entry); failures are not kept.
+
+   Sharing is safe: a [Library.library_t] is never modified once loaded
+   (immutable records of kernel and library objects; the VM code segment is
+   memoised on first use), and within one document Rocq already shares it
+   between every state after the Require. A load also registers, under the
+   library's name, its file and its table of opaque proofs (process-wide
+   tables of [Library]): keeping one entry per library name, replaced by
+   every read, keeps those tables pointing at the file of the cached
+   library. What a hit does not repeat: the warning a deprecated library
+   gives when required transitively (off by default) is given once. *)
+module Dirpath_table = Hashtbl.Make (Names.DirPath)
+
+let libraries : (string * stamp * Library.library_t) Dirpath_table.t = Dirpath_table.create 64
+
+let intern : Library.Intern.t = fun dp ->
+  match Loadpath.locate_absolute_library dp with
+  | Error _ -> Vernacinterp.fs_intern dp (* raises the load path's error *)
+  | Ok file ->
+    let st = stamp file in
+    match Dirpath_table.find_opt libraries dp with
+    | Some (f, st', lib) when f = file && st' = st && st <> None ->
+      (* What fs_intern reports: [failed_require_deps] relies on the first. *)
+      let name = Names.DirPath.to_string dp in
+      Feedback.feedback (Feedback.FileDependency (Some file, name));
+      Feedback.feedback (Feedback.FileLoaded (name, file));
+      (Ok lib, ("file", file))
+    | _ ->
+      let r, provenance = Vernacinterp.fs_intern dp in
+      (match r with
+       | Ok lib when st <> None -> Dirpath_table.replace libraries dp (file, st, lib)
+       | _ -> Dirpath_table.remove libraries dp);
+      (r, provenance)
+
 (* The libraries loaded in the current (global) state. *)
 let loaded_libraries () = Library.loaded_libraries ()
 
@@ -220,7 +264,7 @@ let document_root ws file =
   (* Rocq's per-document initialisation, on the base state. *)
   active := None;
   activate ws;
-  Coqinit.start_library ~intern:Vernacinterp.fs_intern ~top:(library_name ws file)
+  Coqinit.start_library ~intern ~top:(library_name ws file)
     (Coqargs.injection_commands ws.opts);
   if Compat.silenced_warnings <> [] then
     CWarnings.set_flags
@@ -401,7 +445,7 @@ let exec ?budget st vc =
   collected := [];
   located := [];
   Flags.quiet := true;
-  let run () = Vernacinterp.interp ~intern:Vernacinterp.fs_intern ~verbosely:true ~st vc in
+  let run () = Vernacinterp.interp ~intern ~verbosely:true ~st vc in
   let r =
     match refusal vc with
     | Some reason -> Error (Exninfo.capture (Refused reason))
