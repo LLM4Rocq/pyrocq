@@ -20,13 +20,10 @@ let coqlib_args () =
         Filename.concat (Filename.dirname (Findlib.package_directory "rocq-runtime")) "coq" ]
     with _ -> [])
 
+(* Rocq's options from [args], and the arguments Rocq does not know. *)
 let parse_args args =
-  let opts, extra =
-    Coqinit.parse_arguments ~initial_args:Coqargs.default
-      ~parse_extra:(fun _ extra -> (extra, [])) (coqlib_args () @ args) in
-  if extra <> [] then
-    prerr_endline ("pyrocq-server: ignoring arguments: " ^ String.concat " " extra);
-  opts
+  Coqinit.parse_arguments ~initial_args:Coqargs.default
+    ~parse_extra:(fun _ extra -> (extra, [])) (coqlib_args () @ args)
 
 (* The state after the process-wide initialisation, before any document:
    every document's root starts from it. *)
@@ -44,7 +41,7 @@ let init () =
     Coqinit.init_ocaml ();
     let usage =
       Boot.Usage.{ executable_name = "pyrocq-server"; extra_args = ""; extra_options = "" } in
-    Coqinit.init_runtime ~usage (parse_args []);
+    Coqinit.init_runtime ~usage (fst (parse_args []));
     base_load_paths := physical_load_paths ();
     let st = Vernacstate.freeze_full_state () in
     base_state := Some st;
@@ -54,8 +51,9 @@ let init () =
 (* Workspaces                                                               *)
 
 (* A workspace: a directory, the arguments of the _RocqProject (or
-   _CoqProject) found by walking up from it, and the Rocq options they set. *)
-type workspace = { dir : string; args : string list; opts : Coqargs.t }
+   _CoqProject) found by walking up from it, the Rocq options they set, and
+   the warnings reading them gave (deprecated or unknown arguments). *)
+type workspace = { dir : string; args : string list; opts : Coqargs.t; warnings : string list }
 
 (* A project file that Rocq cannot use: the file, and why. *)
 exception Bad_project of string * string
@@ -87,16 +85,19 @@ let check_options args =
      | _ -> Some (String.trim out))
 
 (* Arguments of the project file above [dir], with relative directories
-   made absolute against the project file's directory. Raises Bad_project
-   when the file cannot be read or used. *)
+   made absolute against the project file's directory, and the warnings
+   reading the file gave. Raises Bad_project when the file cannot be read
+   or used. *)
 let project_args dir =
   let find n = CoqProject_file.find_project_file ~from:dir ~projfile_name:n in
   match find "_RocqProject", find "_CoqProject" with
   | Some f, _ | None, Some f ->
     let base = Filename.dirname f in
     let abs d = if Filename.is_relative d then Filename.concat base d else d in
+    let warnings = ref [] in
+    let warning_fn m = warnings := (f ^ ": " ^ m) :: !warnings in
     let p =
-      try CoqProject_file.read_project_file ~warning_fn:prerr_endline f with
+      try CoqProject_file.read_project_file ~warning_fn f with
       | CoqProject_file.Parsing_error m | CoqProject_file.UnableToOpenProjectFile m ->
         raise (Bad_project (f, m))
     in
@@ -108,16 +109,20 @@ let project_args dir =
     in
     let args = fix (CoqProject_file.coqtop_args_from_project p) in
     (match check_options args with Some m -> raise (Bad_project (f, m)) | None -> ());
-    args
-  | None, None -> []
+    (args, List.rev !warnings)
+  | None, None -> ([], [])
 
-(* The workspace of [dir], given the arguments of its project file. *)
-let workspace ~args dir =
+(* The workspace of [dir], given the arguments of its project file and the
+   warnings reading it gave. *)
+let workspace ~args ~warnings dir =
   ignore (init ());
-  let opts = parse_args args in
+  let opts, unknown = parse_args args in
+  let warnings =
+    if unknown = [] then warnings
+    else warnings @ [ "unknown arguments, ignored: " ^ String.concat " " unknown ] in
   (* OCaml plugin directories (-I) cannot be removed again: they accumulate. *)
   List.iter Mltop.add_ml_dir opts.Coqargs.pre.ml_includes;
-  { dir; args; opts }
+  { dir; args; opts; warnings }
 
 (* The load path is global to the process, not part of a state: before
    running anything for a workspace, make it exactly Rocq's own entries plus

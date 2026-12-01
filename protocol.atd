@@ -101,18 +101,24 @@ type initialize_response = {
   version: string;
   rocq_version: string;
   workspace: string nullable;
+  ~warnings: string list;      (* those of the workspace, see set_workspace *)
 }
 
 (* set_workspace: register [dir] as a workspace, with the load path of the
    _RocqProject/_CoqProject above it, and make it the current one. A file
    belongs to the registered workspace whose directory contains it (the
    deepest), else to the current one. Several workspaces live side by side:
-   states stay valid across switches. *)
+   states stay valid across switches. The project file is read again on
+   every call; an invalid one fails with code -32602. *)
 type set_workspace_params = {
   dir: string;
 }
 
-type set_workspace_response = unit_result
+type set_workspace_response = {
+  (* What reading the project file reported: deprecated options, unknown
+     arguments (ignored). *)
+  ~warnings: string list;
+}
 
 (* Checking documents. start, get_state_at_pos, get_root_state and toc
    check the sentences of [file] up to what they need, in order, keeping the

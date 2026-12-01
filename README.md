@@ -82,6 +82,7 @@ uv run python examples/foo.py
 
 ### Advanced Features
 
+- **`set_workspace(dir)`**: Use the load path of *dir*'s `_RocqProject`/`_CoqProject` (read again on every call); returns the warnings reading it gave (e.g. unknown arguments)
 - **`get_root_state(file)`**: Get initial document state
 - **`complete_goals(state)`**: Get all goals (focused, unfocused, shelved, given up)
 - **`state_hash(state)`**: Get state hash

@@ -702,17 +702,24 @@ class ShutdownParams:
 
 @dataclass
 class SetWorkspaceResponse:
-    """Original type: set_workspace_response
+    """Original type: set_workspace_response = { ... }
     """
 
-    value: UnitResult
+    warnings: List[str] = field(default_factory=lambda: [])
 
     @classmethod
     def from_json(cls, x: Any) -> 'SetWorkspaceResponse':
-        return cls(UnitResult.from_json(x))
+        if isinstance(x, dict):
+            return cls(
+                warnings=_atd_read_list(_atd_read_string)(x['warnings']) if 'warnings' in x else [],
+            )
+        else:
+            _atd_bad_json('SetWorkspaceResponse', x)
 
     def to_json(self) -> Any:
-        return (lambda x: x.to_json())(self.value)
+        res: Dict[str, Any] = {}
+        res['warnings'] = _atd_write_list(_atd_write_string)(self.warnings)
+        return res
 
     @classmethod
     def from_json_string(cls, x: str) -> 'SetWorkspaceResponse':
@@ -869,6 +876,7 @@ class InitializeResponse:
     version: str
     rocq_version: str
     workspace: Optional[str]
+    warnings: List[str] = field(default_factory=lambda: [])
 
     @classmethod
     def from_json(cls, x: Any) -> 'InitializeResponse':
@@ -878,6 +886,7 @@ class InitializeResponse:
                 version=_atd_read_string(x['version']) if 'version' in x else _atd_missing_json_field('InitializeResponse', 'version'),
                 rocq_version=_atd_read_string(x['rocq_version']) if 'rocq_version' in x else _atd_missing_json_field('InitializeResponse', 'rocq_version'),
                 workspace=_atd_read_nullable(_atd_read_string)(x['workspace']) if 'workspace' in x else _atd_missing_json_field('InitializeResponse', 'workspace'),
+                warnings=_atd_read_list(_atd_read_string)(x['warnings']) if 'warnings' in x else [],
             )
         else:
             _atd_bad_json('InitializeResponse', x)
@@ -888,6 +897,7 @@ class InitializeResponse:
         res['version'] = _atd_write_string(self.version)
         res['rocq_version'] = _atd_write_string(self.rocq_version)
         res['workspace'] = _atd_write_nullable(_atd_write_string)(self.workspace)
+        res['warnings'] = _atd_write_list(_atd_write_string)(self.warnings)
         return res
 
     @classmethod

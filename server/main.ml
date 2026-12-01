@@ -97,7 +97,7 @@ let current : Rocq.workspace option ref = ref None
 
 let set_workspace dir =
   let dir = absolute dir in
-  let args =
+  let args, warnings =
     try Rocq.project_args dir
     with Rocq.Bad_project _ as e -> fail invalid_params (Rocq.error_message (Exninfo.capture e))
   in
@@ -105,18 +105,15 @@ let set_workspace dir =
     match Hashtbl.find_opt workspaces dir with
     | Some ws when ws.args = args -> ws
     | _ ->
-      let ws = Rocq.workspace ~args dir in
+      let ws = Rocq.workspace ~args ~warnings dir in
       Hashtbl.replace workspaces dir ws;
       ws
   in
-  current := Some ws
+  current := Some ws;
+  ws
 
 let current_workspace () =
-  match !current with
-  | Some ws -> ws
-  | None ->
-    set_workspace origin;
-    Stdlib.Option.get !current
+  match !current with Some ws -> ws | None -> set_workspace origin
 
 let workspace_of_file path =
   let inside (ws : Rocq.workspace) =
@@ -241,13 +238,11 @@ let budget = Option.map Rocq.budget
 let handlers : Methods.handlers =
   { initialize =
       (fun p ->
-         Option.iter set_workspace p.workspace;
+         Option.iter (fun d -> ignore (set_workspace d)) p.workspace;
          { server = "pyrocq-server"; version; rocq_version = Coq_config.version;
-           workspace = Stdlib.Option.map (fun (ws : Rocq.workspace) -> ws.dir) !current });
-    set_workspace =
-      (fun p ->
-         set_workspace p.dir;
-         empty);
+           workspace = Stdlib.Option.map (fun (ws : Rocq.workspace) -> ws.dir) !current;
+           warnings = (match !current with Some ws -> ws.warnings | None -> []) });
+    set_workspace = (fun p -> { warnings = (set_workspace p.dir).warnings });
     start =
       (fun p ->
          let d = doc p.file in
@@ -345,6 +340,6 @@ let () =
     [ Sys.sigterm; Sys.sighup ];
   (* A workspace that cannot be set fails every request that needs it. *)
   (match !ws with
-   | Some d -> (try set_workspace d with Rpc_error (_, m) -> prerr_endline m)
+   | Some d -> (try ignore (set_workspace d) with Rpc_error (_, m) -> prerr_endline m)
    | None -> ());
   serve ()

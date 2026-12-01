@@ -240,15 +240,17 @@ class Pyrocq:
         """Server and Rocq versions, and the workspace in use."""
         return self.call(Method.INITIALIZE, InitializeParams(workspace=self.workspace))
 
-    def set_workspace(self, dir: str, debug: bool = False) -> None:
+    def set_workspace(self, dir: str, debug: bool = False) -> list[str]:
         """Use the load path of *dir*'s project file for the files under
         *dir* (and for files outside every workspace set so far).  States of
-        other workspaces stay valid."""
+        other workspaces stay valid.  Returns the warnings reading the
+        project file gave (e.g. unknown arguments, which are ignored)."""
         self.workspace = str(Path(dir).resolve())
         if self.process is None and self.generation == 0:
             self.connect()  # first use: start the server with --workspace
         # Also on first use, so that an invalid project file raises here.
-        self.call(Method.SET_WORKSPACE, SetWorkspaceParams(dir=self.workspace))
+        params = SetWorkspaceParams(dir=self.workspace)
+        return self.call(Method.SET_WORKSPACE, params).warnings
 
     @staticmethod
     def _wait(timeout: Optional[float]) -> Optional[float]:

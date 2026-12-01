@@ -472,3 +472,12 @@ def test_malformed_project_file(tmp_path, project):
         assert "_RocqProject" in e.value.message
         # The server is still there.
         assert client.start(str(BASIC), "l1")
+
+
+def test_project_warnings_are_reported(tmp_path):
+    (tmp_path / "_RocqProject").write_text("-Q . A\n-arg -no-such-option\n")
+    with Pyrocq(server=SERVER) as client:
+        (w,) = client.set_workspace(str(tmp_path))
+        assert "-no-such-option" in w
+        assert client.initialize().warnings == [w]
+        assert client.set_workspace(str(DATA)) == []
