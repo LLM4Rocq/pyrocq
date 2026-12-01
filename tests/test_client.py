@@ -15,6 +15,7 @@ import pytest
 
 from pyrocq import (
     INVALID_PARAMS,
+    MEMORY_LIMIT,
     ROCQ_ERROR,
     SERVER_DIED,
     THEOREM_NOT_FOUND,
@@ -497,6 +498,38 @@ def test_document_check_budget(rocq, tmp_path):
     # Once the loop is edited away, the same request succeeds.
     p.write_text(LOOP.replace("let rec f n := f (S n) in f 0.", "exact I."))
     assert goal_types(rocq, rocq.start(str(p), "later", timeout=1)) == ["1 = 1"]
+
+
+BIG = "Definition big := Eval cbv in Nat.pow 2 24.\n"
+AFTER_BIG = "Lemma after : True. Proof. exact I. Qed.\n"
+
+
+def test_memory_limit(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYROCQ_MEMORY_MB", "100")
+    p = tmp_path / "big.v"
+    p.write_text(BIG + AFTER_BIG)
+    with Pyrocq(server=SERVER) as client:
+        # In a document, the sentence fails like any other: checking
+        # carries on after it, every time.
+        for _ in range(2):
+            s = client.start(str(p), "after", timeout=60)
+            (d,) = s.diagnostics
+            assert d.range.start.line == 0
+            assert "Memory limit exceeded" in d.message
+            assert "PYROCQ_MEMORY_MB" in d.message
+        assert [name for name, _ in client.toc(str(p), timeout=60)] == [
+            "after",
+            "big",
+        ]
+        # In run, the request fails with its own code.
+        root = client.get_root_state(str(p))
+        with pytest.raises(RocqError) as e:
+            client.run(root, BIG, timeout=60)
+        assert e.value.code == MEMORY_LIMIT
+        assert "Memory limit exceeded" in e.value.message
+        # The server is still usable.
+        assert client.run(root, "Check 1.").feedback
+        assert goal_types(client, client.start(str(BASIC), "l1")) == ["a + 0 = a"]
 
 
 @pytest.mark.parametrize("tactic", ["shelve", "admit"])

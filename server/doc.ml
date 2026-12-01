@@ -3,8 +3,10 @@
    leaves the state unchanged, so checking carries on after it (as coq-lsp
    does). When a file's text changes, the sentences that end before the first
    changed byte keep their states and checking resumes after them. A
-   sentence whose check is interrupted (see [interrupt]) is not recorded:
-   it is checked again when next needed.
+   sentence whose check is interrupted (the budget of the request ran out,
+   see [interrupt]) is not recorded: it is checked again when next needed.
+   A sentence that hits the memory limit fails like any other: its error is
+   recorded and checking carries on after it.
 
    Each sentence also records the compiled library files (.vo, or .vos) it
    loaded or failed to load, with their stamps (see [Rocq.stamp]), and the
@@ -139,8 +141,8 @@ let error t ~bp ~ep ((_, info) as iexn) =
 (* ------------------------------------------------------------------------ *)
 (* Interrupted sentences                                                    *)
 
-(* Checking a sentence was interrupted: the budget of the request ran out,
-   or the sentence hit the memory limit. The request fails with this error. *)
+(* Checking a sentence was interrupted: the budget of the request ran out.
+   The request fails with this error. *)
 exception Interrupted of Exninfo.iexn
 
 (* Abandon the sentence being checked: it is not recorded, and the parser

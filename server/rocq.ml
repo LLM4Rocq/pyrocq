@@ -452,6 +452,21 @@ let memory_limit_mb =
 
 let heap_kib () = (Gc.quick_stat ()).heap_words / 1024 * (Sys.word_size / 8)
 
+(* A sentence grew the heap by more than the memory limit (or the system
+   ran out of memory): its error, like any error of Rocq's. *)
+exception Memory_limit
+
+let () =
+  CErrors.register_handler (function
+    | Memory_limit ->
+      Some
+        Pp.(str
+              (Printf.sprintf
+                 "Memory limit exceeded: the sentence grew the heap by more than %d MB \
+                  (PYROCQ_MEMORY_MB)."
+                 memory_limit_mb))
+    | _ -> None)
+
 (* [f ()] under the memory limit and, when given, what is left of the
    budget (at least 50ms, so that a sentence always gets a chance). *)
 let guarded ?budget f =
@@ -468,15 +483,21 @@ let guarded ?budget f =
     | Some t -> Compat.timeout t task
   in
   match Memprof_limits.limit_global_memory timed with
+  | Ok (Some (Error (Out_of_memory, _))) | Error _ -> Error (Exninfo.capture Memory_limit)
   | Ok (Some r) -> r
   | Ok None -> Error (timed_out (Stdlib.Option.get budget))
-  | Error _ -> Error (Exninfo.capture Out_of_memory)
+  | exception Out_of_memory -> Error (Exninfo.capture Memory_limit)
   | exception e -> Error (Exninfo.capture e)
 
-(* True when [exec] failed because it was interrupted (budget exhausted,
-   memory limit reached) rather than because Rocq rejected the sentence. *)
+(* True when [exec] failed because it was interrupted (budget exhausted)
+   rather than because of the sentence itself: running it again with more
+   time can succeed. A sentence over the memory limit is not interrupted:
+   it fails, like any sentence Rocq rejects. *)
 let interrupted ((e, _) : Exninfo.iexn) =
-  match e with Timed_out _ | Out_of_memory | Control.Timeout -> true | _ -> false
+  match e with Timed_out _ | Control.Timeout -> true | _ -> false
+
+(* True when [exec] failed because the sentence hit the memory limit. *)
+let memory_exceeded ((e, _) : Exninfo.iexn) = match e with Memory_limit -> true | _ -> false
 
 (* What a Require [vc] that failed also depends on, besides the libraries
    it asked [intern] for ([loaded]): each library it names that never

@@ -34,8 +34,9 @@ exception Rpc_error of int * string
 
 (* Codes kept from petanque where clients already rely on them. *)
 let rocq_error = -32003          (* Rocq rejected the command *)
-let timeout = -32004             (* the request ran out of time (or memory) *)
+let timeout = -32004             (* the request ran out of time *)
 let theorem_not_found = -32006
+let memory_limit = -32007        (* a command of the request hit the memory limit *)
 let unknown_state = -32001
 let invalid_request = -32600
 let method_not_found = -32601
@@ -231,6 +232,7 @@ let run_text ?budget st text =
       (match r with
        | Ok st' -> loop st' fb
        | Error iexn when Rocq.interrupted iexn -> interrupted iexn
+       | Error iexn when Rocq.memory_exceeded iexn -> fail memory_limit (Rocq.error_message iexn)
        | Error iexn -> fail rocq_error (Rocq.error_message iexn))
   in
   loop st []

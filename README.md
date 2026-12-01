@@ -98,7 +98,9 @@ The server keeps at most `PYROCQ_MAX_DOCUMENTS` documents (default 64), dropping
 
 ### Timeouts
 
-`start`, `run`, `get_state_at_pos` and `toc` take an optional `timeout` (seconds): a budget for the whole request inside the server (unbounded by default). When it runs out, or when a sentence hits the memory limit (`PYROCQ_MEMORY_MB`, default 4096), the request raises `RocqError` with code `TIMEOUT` (-32004) and the server stays usable. A document sentence interrupted this way is not recorded: a later request checks it again. The client waits `timeout + 5` seconds before giving up on its own (`CLIENT_TIMEOUT`).
+`start`, `run`, `get_state_at_pos` and `toc` take an optional `timeout` (seconds): a budget for the whole request inside the server (unbounded by default). When it runs out, the request raises `RocqError` with code `TIMEOUT` (-32004) and the server stays usable. A document sentence interrupted this way is not recorded: a later request checks it again. The client waits `timeout + 5` seconds before giving up on its own (`CLIENT_TIMEOUT`).
+
+A sentence may grow the server's heap by at most `PYROCQ_MEMORY_MB` (default 4096). One that goes over fails: in a document, like any other error (it shows in the `diagnostics` of later states and checking carries on after it); in `run`, the request raises `RocqError` with code `MEMORY_LIMIT` (-32007). The server stays usable.
 
 ```python
 from pyrocq import TIMEOUT, RocqError

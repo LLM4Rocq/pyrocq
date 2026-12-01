@@ -12,6 +12,11 @@
 (* ------------------------------------------------------------------------ *)
 (* JSON-RPC envelope                                                        *)
 
+(* Codes: -32001 unknown state, -32003 Rocq rejected the command,
+   -32004 the request ran out of time, -32006 theorem not found, -32007 a
+   command of the request hit the memory limit, -32602 invalid parameters
+   (e.g. a missing file, an invalid project file); and JSON-RPC's -32600,
+   -32601, -32700. *)
 type error = {
   code: int;
   message: string;
@@ -126,10 +131,13 @@ type set_workspace_response = {
 (* Checking documents. start, get_state_at_pos and toc check the sentences
    of [file] up to what they need, in order, keeping the state after each
    one. [timeout] (seconds) is a budget for the whole
-   request (unbounded when absent). When it runs out, or when a sentence
-   hits the memory limit, the request fails with code -32004 (a message
-   starting with "Timeout" for the budget), the server stays usable, and the
-   sentence being checked is not recorded: a later request checks it again. *)
+   request (unbounded when absent). When it runs out, the request fails
+   with code -32004 (a message starting with "Timeout"), the server stays
+   usable, and the sentence being checked is not recorded: a later request
+   checks it again. A sentence that hits the memory limit (it grows the heap
+   by more than PYROCQ_MEMORY_MB, default 4096) fails like any other: its
+   error is recorded (in the diagnostics of later states) and checking
+   carries on after it. *)
 
 (* start: the state right after the statement of [thm] in [file]: the
    first proof of that name. A qualified name ("M.thm") only matches a proof
@@ -144,8 +152,9 @@ type start_params = {
 type start_response = state
 
 (* run: run the sentences of [tac] from [st]; the first error fails the
-   request. [timeout] (seconds) bounds the whole run: when it runs out (or
-   a sentence hits the memory limit), the request fails with code -32004. *)
+   request. [timeout] (seconds) bounds the whole run: when it runs out, the
+   request fails with code -32004. A sentence that hits the memory limit
+   fails the request with code -32007. The server stays usable. *)
 type run_params = {
   st: int;
   tac: string;

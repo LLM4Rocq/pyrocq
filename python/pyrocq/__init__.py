@@ -3,6 +3,7 @@
 from .client import (
     CLIENT_TIMEOUT,
     INVALID_PARAMS,
+    MEMORY_LIMIT,
     ROCQ_ERROR,
     SERVER_DIED,
     THEOREM_NOT_FOUND,
@@ -30,6 +31,7 @@ from .routes import ROUTES, Method, Route
 __all__ = [
     "CLIENT_TIMEOUT",
     "INVALID_PARAMS",
+    "MEMORY_LIMIT",
     "ROCQ_ERROR",
     "SERVER_DIED",
     "THEOREM_NOT_FOUND",

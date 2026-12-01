@@ -43,8 +43,9 @@ from .routes import ROUTES, Method
 
 # Error codes (kept from petanque where clients rely on them).
 ROCQ_ERROR = -32003
-TIMEOUT = -32004  # a request ran out of time (or memory) inside the server
+TIMEOUT = -32004  # a request ran out of time inside the server
 THEOREM_NOT_FOUND = -32006
+MEMORY_LIMIT = -32007  # a command of run hit the memory limit (PYROCQ_MEMORY_MB)
 UNKNOWN_STATE = -32001
 INVALID_PARAMS = -32602  # e.g. a missing file, an invalid project file
 CLIENT_TIMEOUT = -33000
@@ -270,7 +271,7 @@ class Pyrocq:
     def run(self, state: State, cmd: str, timeout: Optional[float] = None) -> State:
         """Run the sentences of *cmd* from *state*.  *timeout* bounds the run
         inside Rocq (TIMEOUT error); the client waits a little longer before
-        giving up."""
+        giving up.  A sentence over the memory limit raises MEMORY_LIMIT."""
         params = RunParams(st=self._st(state), tac=cmd, timeout=timeout)
         return self._state(self.call(Method.RUN, params, self._wait(timeout)))
 
