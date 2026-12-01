@@ -93,7 +93,7 @@ let fail code msg = raise (Rpc_error (code, msg))
    a document state, the errors of the document up to it. *)
 type entry = {
   st : Vernacstate.t;
-  ws : Rocq.workspace;
+  ws : Project.workspace;
   finished : bool;
   feedback : (int * string) list;
   diagnostics : P.diagnostic list;
@@ -133,20 +133,20 @@ let absolute p = if Filename.is_relative p then Filename.concat origin p else p
    arguments changed, a new workspace replaces the old one (the documents
    of the old one are checked again on their next use; its states keep
    their load path). *)
-let workspaces : (string, Rocq.workspace) Hashtbl.t = Hashtbl.create 8
-let current : Rocq.workspace option ref = ref None
+let workspaces : (string, Project.workspace) Hashtbl.t = Hashtbl.create 8
+let current : Project.workspace option ref = ref None
 
 let set_workspace dir =
   let dir = absolute dir in
   let args, warnings =
-    try Rocq.project_args dir
-    with Rocq.Bad_project _ as e -> fail invalid_params (Rocq.error_message (Exninfo.capture e))
+    try Project.project_args dir
+    with Project.Bad_project _ as e -> fail invalid_params (Rocq.error_message (Exninfo.capture e))
   in
   let ws =
     match Hashtbl.find_opt workspaces dir with
     | Some ws when ws.args = args -> ws
     | _ ->
-      let ws = Rocq.workspace ~args ~warnings dir in
+      let ws = Project.workspace ~args ~warnings dir in
       Hashtbl.replace workspaces dir ws;
       ws
   in
@@ -157,12 +157,12 @@ let current_workspace () =
   match !current with Some ws -> ws | None -> set_workspace origin
 
 let workspace_of_file path =
-  let inside (ws : Rocq.workspace) =
+  let inside (ws : Project.workspace) =
     String.starts_with ~prefix:(Filename.concat ws.dir "") path in
   Hashtbl.fold
-    (fun _ (ws : Rocq.workspace) best ->
+    (fun _ (ws : Project.workspace) best ->
        match best with
-       | Some (b : Rocq.workspace) when String.length b.dir >= String.length ws.dir -> best
+       | Some (b : Project.workspace) when String.length b.dir >= String.length ws.dir -> best
        | _ -> if inside ws then Some ws else best)
     workspaces None
   |> function Some ws -> ws | None -> current_workspace ()
@@ -319,7 +319,7 @@ let handlers : Methods.handlers =
       (fun p ->
          Option.iter (fun d -> ignore (set_workspace d)) p.workspace;
          { server = "pyrocq-server"; version; rocq_version = Coq_config.version;
-           workspace = Stdlib.Option.map (fun (ws : Rocq.workspace) -> ws.dir) !current;
+           workspace = Stdlib.Option.map (fun (ws : Project.workspace) -> ws.dir) !current;
            warnings = (match !current with Some ws -> ws.warnings | None -> []) });
     set_workspace = (fun p -> { warnings = (set_workspace p.dir).warnings });
     start =
@@ -332,7 +332,7 @@ let handlers : Methods.handlers =
     run =
       (fun p ->
          let e = lookup p.st in
-         Rocq.activate e.ws;
+         Project.activate e.ws;
          let st, feedback = run_text ?budget:(budget p.timeout) e.st p.tac in
          state (register ~feedback ~ws:e.ws st));
     goals = (fun p -> goals (lookup p.st).st);

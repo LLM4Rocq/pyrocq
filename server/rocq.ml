@@ -1,7 +1,8 @@
-(* Thin layer over the rocq-runtime API: initialisation, workspaces,
-   parsing, guarded execution of one sentence against an explicit state,
-   and goal views. Every function takes the state it works on explicitly;
-   the global Rocq state is only a scratch area. *)
+(* Thin layer over the rocq-runtime API: initialisation, parsing, guarded
+   execution of one sentence against an explicit state, and goal views.
+   Every function takes the state it works on explicitly; the global Rocq
+   state is only a scratch area. Workspaces are in [Project], loaded
+   libraries in [Libraries]. *)
 
 module V = Vernacexpr
 
@@ -46,385 +47,6 @@ let init () =
     let st = Vernacstate.freeze_full_state () in
     base_state := Some st;
     st
-
-(* ------------------------------------------------------------------------ *)
-(* Workspaces                                                               *)
-
-(* A workspace: a directory, the arguments of the _RocqProject (or
-   _CoqProject) found by walking up from it, the Rocq options they set, and
-   the warnings reading them gave (deprecated or unknown arguments). *)
-type workspace = { dir : string; args : string list; opts : Coqargs.t; warnings : string list }
-
-(* A project file that Rocq cannot use: the file, and why. *)
-exception Bad_project of string * string
-
-let () =
-  CErrors.register_handler (function
-    | Bad_project (f, m) -> Some Pp.(str "invalid project file " ++ str f ++ str ": " ++ str m)
-    | _ -> None)
-
-(* Rocq's readers of project files and of command-line options exit the
-   process on some errors (say a bare "-impredicative-set" in the file, or
-   "-arg -w" without its value). Read the project file [f] in a child
-   process: the arguments for Rocq and the warnings reading it gave, or why
-   it cannot be used. The child sends back its result marshalled over a
-   pipe; when it exits instead, what it printed is the reason. *)
-
-(* The contents of [fds], each read to end of file, concurrently: a writer
-   blocked on a full pipe never waits for a reader blocked on another. *)
-let read_to_end fds =
-  let bufs = List.map (fun fd -> (fd, Buffer.create 4096)) fds in
-  let chunk = Bytes.create 65536 in
-  let rec loop pending =
-    if pending <> [] then begin
-      let ready =
-        match Unix.select pending [] [] (-1.) with
-        | r, _, _ -> r
-        | exception Unix.Unix_error (Unix.EINTR, _, _) -> []
-      in
-      let finished fd =
-        match Unix.read fd chunk 0 (Bytes.length chunk) with
-        | 0 -> true
-        | n ->
-          Buffer.add_subbytes (List.assoc fd bufs) chunk 0 n;
-          false
-        | exception Unix.Unix_error (Unix.EINTR, _, _) -> false
-      in
-      let eof = List.filter finished ready in
-      loop (List.filter (fun fd -> not (List.mem fd eof)) pending)
-    end
-  in
-  loop fds;
-  List.map (fun (_, b) -> Buffer.contents b) bufs
-
-let rec wait_child pid =
-  match Unix.waitpid [] pid with
-  | _ -> ()
-  | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait_child pid
-
-let read_project f : (string list * string list, string) result =
-  (* [r]/[w]: the marshalled result; [pr]/[pw]: what the child prints. *)
-  let r, w = Unix.pipe ~cloexec:true () in
-  let pr, pw = Unix.pipe ~cloexec:true () in
-  match Unix.fork () with
-  | 0 ->
-    Unix.dup2 pw Unix.stdout;
-    Unix.dup2 pw Unix.stderr;
-    let result =
-      try
-        let warnings = ref [] in
-        let warning_fn m = warnings := (f ^ ": " ^ m) :: !warnings in
-        let p = CoqProject_file.read_project_file ~warning_fn f in
-        (* Directories come out absolute and canonical. *)
-        let args = CoqProject_file.coqtop_args_from_project p in
-        ignore (Coqargs.parse_args ~init:Coqargs.default args);
-        Ok (args, List.rev !warnings)
-      with
-      | CoqProject_file.Parsing_error m | CoqProject_file.UnableToOpenProjectFile m -> Error m
-      | e -> Error (Pp.string_of_ppcmds (CErrors.print e))
-    in
-    let oc = Unix.out_channel_of_descr w in
-    Marshal.to_channel oc (result : (string list * string list, string) result) [];
-    close_out oc;
-    Unix._exit 0
-  | pid ->
-    Unix.close w;
-    Unix.close pw;
-    (* Both pipes are read until the child closes them (when it exits): its
-       result can be larger than a pipe holds. The child is always reaped. *)
-    let marshalled, printed =
-      Fun.protect
-        ~finally:(fun () ->
-          Unix.close r;
-          Unix.close pr;
-          wait_child pid)
-        (fun () ->
-          match read_to_end [ r; pr ] with
-          | [ m; p ] -> (m, p)
-          | _ -> assert false)
-    in
-    match (Marshal.from_string marshalled 0 : (string list * string list, string) result) with
-    | v -> v
-    | exception (Failure _ | Invalid_argument _) ->
-      (* The child exited before answering in full: what Rocq printed is
-         why. *)
-      let m = String.trim printed in
-      Error (if m = "" then "the reader of project files exited" else m)
-
-(* Arguments of the project file above [dir] (directories made absolute),
-   and the warnings reading the file gave. Raises Bad_project when the file
-   cannot be read or used. *)
-let project_args dir =
-  let find n = CoqProject_file.find_project_file ~from:dir ~projfile_name:n in
-  match find "_RocqProject", find "_CoqProject" with
-  | Some f, _ | None, Some f -> (
-    match read_project f with Ok r -> r | Error m -> raise (Bad_project (f, m)))
-  | None, None -> ([], [])
-
-(* The workspace of [dir], given the arguments of its project file and the
-   warnings reading it gave. *)
-let workspace ~args ~warnings dir =
-  ignore (init ());
-  let opts, unknown = parse_args args in
-  let warnings =
-    if unknown = [] then warnings
-    else warnings @ [ "unknown arguments, ignored: " ^ String.concat " " unknown ] in
-  (* OCaml plugin directories (-I) cannot be removed again: they accumulate. *)
-  List.iter Mltop.add_ml_dir opts.Coqargs.pre.ml_includes;
-  { dir; args; opts; warnings }
-
-(* The load path is global to the process, not part of a state: before
-   running anything for a workspace, make it exactly Rocq's own entries plus
-   that workspace's. The workspace's entries are those Rocq's per-document
-   initialisation adds for its options: -Q/-R, and -package (9.3 on). It
-   also sets the kernel flags of the current state, which are overwritten
-   when a state is unfrozen, and process-wide settings of the workspace
-   (output directories). *)
-let active : workspace option ref = ref None
-
-let activate ws =
-  match !active with
-  | Some a when a == ws -> ()
-  | _ ->
-    active := None;
-    List.iter
-      (fun p -> if not (List.mem p !base_load_paths) then Loadpath.remove_load_path p)
-      (physical_load_paths ());
-    Coqinit.init_document ws.opts;
-    active := Some ws
-
-(* The library name of [file], as Rocq computes it: the logical path of
-   its directory (empty outside the load path), then its base name; when
-   the base name is not an identifier, the toplevel name of the options
-   (Top by default). *)
-let library_name ws file =
-  activate ws;
-  try Coqinit.dirpath_of_top (Coqargs.TopPhysical file)
-  with e when CErrors.noncritical e -> Coqinit.dirpath_of_top ws.opts.config.logic.toplevel_name
-
-(* ------------------------------------------------------------------------ *)
-(* Files of loaded libraries                                                *)
-
-(* What identifies the contents of a file cheaply: its inode, size and
-   modification time; None when it is missing. *)
-type stamp = (int * int * float) option
-
-let stamp file =
-  match Unix.stat file with
-  | s -> Some (s.st_ino, s.st_size, s.st_mtime)
-  | exception Unix.Unix_error _ -> None
-
-(* What a sentence depends on in the file system: a compiled library file
-   (.vo, or .vos when Rocq loads those) and its stamp when the sentence
-   was checked; a library Rocq asked for but the load path did not resolve
-   (a dependency of a library being loaded); or a library a failed Require
-   named but the load path did not resolve (the root of its "From", and its
-   name). *)
-type dep =
-  | File of string * stamp
-  | Absent of Names.DirPath.t
-  | Missing of Names.DirPath.t option * Libnames.qualid
-
-let file f = File (f, stamp f)
-
-(* Whether [dep] changed since it was recorded: a file was rewritten,
-   replaced or removed, or a missing library now resolves (in the load path
-   currently active). A stat or a lookup, no loading. *)
-let changed = function
-  | File (f, st) -> stamp f <> st
-  | Absent dp -> Result.is_ok (Loadpath.locate_absolute_library dp)
-  | Missing (root, qid) -> Result.is_ok (Loadpath.locate_qualified_library ?root qid)
-
-(* ------------------------------------------------------------------------ *)
-(* Loading compiled libraries                                               *)
-
-(* Rocq loads a library through an [intern] function, given to every
-   command, that reads it from disk; every document (and every state
-   lineage) that requires it would read it again and keep its own copy.
-   [intern] reads each library file once per process instead: it keeps the
-   loaded library with where it was read from (see [origin]), and returns
-   it again while the load path still resolves the library to that file
-   and the file is unchanged. A rebuilt file is read again (and replaces
-   the old entry); failures are not kept.
-
-   Sharing is safe: a [Library.library_t] is never modified once loaded
-   (immutable records of kernel and library objects; the VM code segment is
-   memoised on first use), and within one document Rocq already shares it
-   between every state after the Require. What a hit does not repeat: the
-   warning a deprecated library gives when required transitively (off by
-   default) is given once.
-
-   But reading a library file also registers, under the library's name,
-   its file and its table of opaque proofs, in process-wide tables of
-   [Library] that no state saves: [Print] or [Print Assumptions] read an
-   opaque proof from the table registered last under that name. Another
-   file of the same name (another workspace), or the same file rebuilt,
-   would answer for a state that loaded the library from elsewhere. Rocq
-   offers no way to save or restore these entries: reading a file again
-   ([Library.intern_from_file]) is the only way to set them. So the cache
-   holds, for each library name, the library whose file those tables
-   point at; each state records where every library it loaded came from
-   ([loaded_from], saved with the state); and before running a command,
-   [sync_libraries] reads again the file of each library of the state for
-   which the tables point elsewhere. When that file has changed on disk
-   since the state loaded it, its opaque proofs are gone: unless the
-   tables hold the same opaque proofs, commands on that state are refused
-   rather than answered from another file.
-
-   Rocq asks [intern] for each library a command loads that its state has
-   not loaded yet (the libraries it names and their dependencies), and only
-   for those: [intern] records each one in [loads], loaded or not, as the
-   sentence's dependencies. A miss reads the file as Rocq's own
-   [Vernacinterp.fs_intern] does (locate, then [Library.intern_from_file],
-   which catches read errors and gives the provenance), except for the
-   [FileDependency] and [FileLoaded] feedback that nothing here listens to. *)
-module Dirpath_table = Hashtbl.Make (Names.DirPath)
-module Dirpath_map = Map.Make (Names.DirPath)
-
-(* Where a library was read from: its file, the file's stamp, and the
-   digest of the file's table of opaque proofs (None when it was not read
-   in full). *)
-type origin = { file : string; stamp : stamp; opaques : Digest.t option }
-
-(* The digest of the table of opaque proofs of a compiled library file, as
-   recorded in the file's index (no proof is read). *)
-let opaques_segment : unit ObjFile.id = ObjFile.make_id "opaques"
-
-let opaques_digest file =
-  match ObjFile.open_in ~file with
-  | exception e when CErrors.noncritical e -> None
-  | ch ->
-    Fun.protect
-      ~finally:(fun () -> ObjFile.close_in ch)
-      (fun () ->
-         match ObjFile.get_segment ch ~segment:opaques_segment with
-         | seg -> Some seg.hash
-         | exception e when CErrors.noncritical e -> None)
-
-(* The libraries read so far: for each name, the library the process-wide
-   tables of [Library] point at (the last one read), and its origin. *)
-let libraries : (origin * Library.library_t) Dirpath_table.t = Dirpath_table.create 64
-
-(* Incremented whenever the tables of [Library] change. *)
-let epoch = ref 0
-
-(* Read the library [dp] from [file], whose stamp is [stamp]: Rocq's tables
-   now point at it. *)
-let read_library dp file stamp =
-  incr epoch;
-  let r, provenance = Library.intern_from_file file in
-  let r =
-    match r with
-    | Ok lib when stamp <> None ->
-      let o = { file; stamp; opaques = opaques_digest file } in
-      Dirpath_table.replace libraries dp (o, lib);
-      Ok (o, lib)
-    | Ok lib ->
-      Dirpath_table.remove libraries dp;
-      Ok ({ file; stamp; opaques = None }, lib)
-    | Error e ->
-      Dirpath_table.remove libraries dp;
-      Error e
-  in
-  (r, provenance)
-
-(* For each library a state loaded, where it came from: saved with the
-   state (in the summary of the syntactic stage, where Rocq records the
-   libraries a state loaded). *)
-let loaded_from, set_loaded_from =
-  Compat.synterp_ref ~name:"pyrocq-loaded-from" (Dirpath_map.empty : origin Dirpath_map.t)
-
-let loads : dep list ref = ref []
-
-let intern : Library.Intern.t = fun dp ->
-  match Loadpath.locate_absolute_library dp with
-  | Error e ->
-    loads := Absent dp :: !loads;
-    Loadpath.Error.raise dp e
-  | Ok file ->
-    let st = stamp file in
-    loads := File (file, st) :: !loads;
-    let r, provenance =
-      match Dirpath_table.find_opt libraries dp with
-      | Some (o, lib) when o.file = file && o.stamp = st && st <> None -> (Ok (o, lib), ("file", file))
-      | _ -> read_library dp file st
-    in
-    match r with
-    | Ok (o, lib) ->
-      set_loaded_from (Dirpath_map.add dp o (loaded_from ()));
-      (Ok lib, provenance)
-    | Error e -> (Error e, provenance)
-
-(* A library of a state cannot be made available again (see
-   [sync_libraries]). *)
-exception Library_changed of Names.DirPath.t * string
-
-let () =
-  CErrors.register_handler (function
-    | Library_changed (dp, file) ->
-      Some
-        Pp.(str "pyrocq cannot run commands on this state: the library " ++ Names.DirPath.print dp
-            ++ str " it loaded from " ++ str file
-            ++ str " has changed on disk since, and its opaque proofs can no longer be read. \
-                    Use a state obtained after the change.")
-    | _ -> None)
-
-(* The origins of the libraries of the last state synchronised, and the
-   epoch then. *)
-let synced = ref (Dirpath_map.empty, -1)
-
-(* Make the process-wide tables of [Library] point at the files the
-   libraries of the current state were loaded from. Free when nothing
-   changed since the last call for the same libraries; otherwise a lookup
-   per library, and a read of the file of each library whose tables point
-   elsewhere. Raises Library_changed when such a file changed on disk since
-   the state loaded it, unless the tables hold the same opaque proofs. *)
-let sync_libraries () =
-  let m = loaded_from () in
-  let m', e = !synced in
-  if not (m == m' && e = !epoch) then begin
-    Dirpath_map.iter
-      (fun dp o ->
-         let current = Option.map fst (Dirpath_table.find_opt libraries dp) in
-         match current with
-         | Some c when c.file = o.file && c.stamp = o.stamp -> ()
-         | _ when o.stamp <> None && stamp o.file = o.stamp -> (
-           match read_library dp o.file o.stamp with
-           | Ok _, _ -> ()
-           | Error _, _ -> raise (Library_changed (dp, o.file)))
-         | Some c when c.opaques <> None && c.opaques = o.opaques -> ()
-         | _ -> raise (Library_changed (dp, o.file)))
-      m;
-    synced := (m, !epoch)
-  end
-
-(* [f ()], and the libraries it asked [intern] for. *)
-let recording_loads f =
-  loads := [];
-  let r = f () in
-  let l = List.sort_uniq compare !loads in
-  loads := [];
-  (r, l)
-
-(* The state before the first sentence of [file] in workspace [ws]: Rocq's
-   per-document initialisation (load path, kernel flags), then the library
-   of [file] is started (options, Prelude). Also the files of the libraries
-   this loaded (Prelude). *)
-let document_root ws file =
-  let base = init () in
-  Vernacstate.unfreeze_full_state base;
-  (* Rocq's per-document initialisation, on the base state. *)
-  active := None;
-  activate ws;
-  let (), deps =
-    recording_loads (fun () ->
-        Coqinit.start_library ~intern ~top:(library_name ws file)
-          (Coqargs.injection_commands ws.opts))
-  in
-  if Compat.silenced_warnings <> [] then
-    CWarnings.set_flags
-      (String.concat "," (CWarnings.get_flags () :: List.map (( ^ ) "-") Compat.silenced_warnings));
-  (Vernacstate.freeze_full_state (), deps)
 
 (* ------------------------------------------------------------------------ *)
 (* Messages printed by Rocq during a sentence                               *)
@@ -610,49 +232,26 @@ let interrupted ((e, _) : Exninfo.iexn) =
 (* True when [exec] failed because the sentence hit the memory limit. *)
 let memory_exceeded ((e, _) : Exninfo.iexn) = match e with Memory_limit -> true | _ -> false
 
-(* What a Require [vc] that failed also depends on, besides the libraries
-   it asked [intern] for ([loaded]): each library it names that never
-   reached [intern] (Rocq resolves every name before loading any), as Rocq
-   resolves it in the active load path: its file, or the unresolved name,
-   so that it is checked again once that changes. Nothing for other
-   sentences. *)
-let unloaded_named (vc : V.vernac_control) loaded =
-  match vc.v.expr with
-  | VernacSynterp (VernacRequire (from, _, qids)) ->
-    let root =
-      Option.map
-        (fun q ->
-           let dir, id = Libnames.repr_qualid q in
-           Libnames.add_dirpath_suffix dir id)
-        from
-    in
-    let was_loaded f = List.exists (function File (f', _) -> f' = f | _ -> false) loaded in
-    List.filter_map
-      (fun (qid, _) ->
-         match Loadpath.locate_qualified_library ?root qid with
-         | Ok (_, f) -> if was_loaded f then None else Some (file f)
-         | Error _ -> Some (Missing (root, qid)))
-      qids
-  | _ -> []
 
 (* Run one sentence on [st], within [budget] when given. Returns the new
    state or the error, the messages Rocq printed meanwhile, and what the
    sentence depends on in the file system: the libraries it loaded, or
-   failed to (see [intern] and [unloaded_named]). The tables of [Library]
-   are first made to match the libraries of [st] (see [sync_libraries]);
-   when they cannot be, the sentence fails with Library_changed. *)
+   failed to (see [Libraries.intern] and [Libraries.unloaded_named]). The
+   tables of [Library] are first made to match the libraries of [st] (see
+   [Libraries.sync_libraries]); when they cannot be, the sentence fails
+   with Library_changed. *)
 let exec ?budget st vc =
   let libraries =
     Vernacstate.Synterp.unfreeze st.Vernacstate.synterp;
-    match sync_libraries () with
+    match Libraries.sync_libraries () with
     | () -> Ok ()
-    | exception (Library_changed _ as e) -> Error (Exninfo.capture e)
+    | exception (Libraries.Library_changed _ as e) -> Error (Exninfo.capture e)
   in
   collected := [];
   Flags.quiet := true;
-  let run () = Vernacinterp.interp ~intern ~verbosely:true ~st vc in
+  let run () = Vernacinterp.interp ~intern:Libraries.intern ~verbosely:true ~st vc in
   let r, loaded =
-    recording_loads (fun () ->
+    Libraries.recording_loads (fun () ->
         match refusal vc, libraries with
         | Some reason, _ -> Error (Exninfo.capture (Refused reason))
         | None, Error e -> Error e
@@ -661,7 +260,7 @@ let exec ?budget st vc =
   (match r with Ok _ -> () | Error _ -> Vernacstate.Interp.invalidate_cache ());
   let msgs = List.rev !collected in
   collected := [];
-  let deps = match r with Ok _ -> loaded | Error _ -> loaded @ unloaded_named vc loaded in
+  let deps = match r with Ok _ -> loaded | Error _ -> loaded @ Libraries.unloaded_named vc loaded in
   r, msgs, deps
 
 let error_message ((e, info) : Exninfo.iexn) =

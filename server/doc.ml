@@ -9,11 +9,11 @@
    recorded and checking carries on after it.
 
    Each sentence also records the compiled library files (.vo, or .vos) it
-   loaded or failed to load, with their stamps (see [Rocq.stamp]), and the
-   libraries it needed that the load path did not resolve; so does the root
-   (Prelude). A Require that failed also records the libraries it names
-   that it did not get to load: their files, or their names when the load
-   path does not resolve them (see [Rocq.exec]). When one of them changed
+   loaded or failed to load, with their stamps (see [Libraries.stamp]), and
+   the libraries it needed that the load path did not resolve; so does the
+   root (Prelude). A Require that failed also records the libraries it
+   names that it did not get to load: their files, or their names when the
+   load path does not resolve them (see [Rocq.exec]). When one of them changed
    on disk (or a missing library appeared), [refresh] checks the document
    again from the first sentence concerned (from the root, for the root's).
    States already handed out are unaffected. *)
@@ -27,15 +27,15 @@ type sentence = {
   after : Vernacstate.t;          (* state after; the state before on error *)
   error : (int * int * string) option;  (* its range [bp, ep), message *)
   feedback : (int * string) list;
-  deps : Rocq.dep list;           (* the libraries it loaded, or failed to *)
+  deps : Libraries.dep list;      (* the libraries it loaded, or failed to *)
   mutable id : int option;        (* state id, once handed out *)
 }
 
 type t = {
   path : string;
-  ws : Rocq.workspace;            (* the workspace the file belongs to *)
+  ws : Project.workspace;         (* the workspace the file belongs to *)
   root : Vernacstate.t;           (* the state before the first sentence *)
-  root_deps : Rocq.dep list;      (* the libraries the root loaded *)
+  root_deps : Libraries.dep list; (* the libraries the root loaded *)
   text : string;
   lines : int array;              (* byte offset of the start of each line *)
   sentences : sentence Dynarray.t;
@@ -99,7 +99,7 @@ let parsable_at t off =
   Procq.Parsable.make ~loc (Gramlib.Stream.of_string ~offset:off rest)
 
 let make ?root ~ws ~path ~text () =
-  let root, root_deps = match root with Some r -> r | None -> Rocq.document_root ws path in
+  let root, root_deps = match root with Some r -> r | None -> Project.document_root ws path in
   let t =
     { path; ws; root; root_deps; text; lines = line_starts text; sentences = Dynarray.create ();
       pa = None; last = root; root_id = None } in
@@ -178,7 +178,7 @@ let step ?budget t =
   | Some _ when Stdlib.Option.fold ~none:false ~some:Rocq.exhausted budget ->
     raise (Interrupted (Rocq.timed_out (Stdlib.Option.get budget)))
   | Some pa ->
-    Rocq.activate t.ws;
+    Project.activate t.ws;
     let before = (Procq.Parsable.loc pa).Loc.ep in
     (match Rocq.parse t.last pa with
      | Rocq.End_of_input -> t.pa <- None
@@ -210,9 +210,9 @@ let step ?budget t =
    or a new document when the root's libraries changed. A stat per loaded
    library file, a load path lookup per missing library. *)
 let refresh t =
-  let changed (d : Rocq.dep) =
-    (match d with Missing _ | Absent _ -> Rocq.activate t.ws | File _ -> ());
-    Rocq.changed d
+  let changed (d : Libraries.dep) =
+    (match d with Missing _ | Absent _ -> Project.activate t.ws | File _ -> ());
+    Libraries.changed d
   in
   if List.exists changed t.root_deps then make ~ws:t.ws ~path:t.path ~text:t.text ()
   else begin
