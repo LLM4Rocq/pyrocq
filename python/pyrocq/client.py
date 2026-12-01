@@ -183,6 +183,8 @@ class Pyrocq:
             self.process.stdin.flush()
         except BrokenPipeError:
             raise RocqError(SERVER_DIED, "pyrocq-server exited") from None
+        # Skip what is not the answer: notifications (no id), and answers
+        # to earlier requests the client gave up on.
         while True:
             resp = json.loads(self._readline(timeout))
             if resp.get("id") == self._id:
