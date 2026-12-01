@@ -3,6 +3,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/LLM4Rocq/pyrocq/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/LLM4Rocq/pyrocq/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg?style=for-the-badge)](https://www.python.org/downloads/)
 [![Rocq 9.0–9.3](https://img.shields.io/badge/rocq-9.0--9.3-blue.svg?style=for-the-badge)](https://rocq-prover.org/)
+[![OCaml 5.3+](https://img.shields.io/badge/ocaml-5.3+-blue.svg?style=for-the-badge)](https://ocaml.org/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg?style=for-the-badge)](https://github.com/llm4rocq/pyrocq/blob/main/LICENSE)
 
 Pyrocq is a Python API for lightweight communication with the [Rocq](https://rocq-prover.org/) proof assistant via `pyrocq-server`, a light document manager built directly on the Rocq API.
@@ -20,10 +21,15 @@ Pyrocq covers what [rocq-mcp](https://github.com/LLM4Rocq/rocq-mcp) needs from [
 
 ## Installation
 
-First, install `pyrocq-server` (requires Rocq 9.0 or later). The easiest way is to use the [opam](https://opam.ocaml.org/) package manager to manage ocaml and rocq dependencies. `pyrocq-server` requires OCaml >= 5.3 (any Rocq 9.x installs with it).
+Requirements:
+- **OCaml >= 5.3** (`pyrocq-server` uses `Dynarray` and `memprof-limits`). Older switches will not build it: create one with `opam switch create rocq ocaml-base-compiler.5.3.0`.
+- **Rocq >= 9.0**, installed in the same opam switch.
+- **Python >= 3.10** for the client.
+
+First, install `pyrocq-server`. The easiest way is to use the [opam](https://opam.ocaml.org/) package manager to manage ocaml and rocq dependencies.
 
 ```bash
-opam pin add pyrocq https://github.com/llm4rocq/pyrocq.git
+opam pin add pyrocq https://github.com/llm4rocq/pyrocq.git#0.1.0
 ```
 
 You can then install pyrocq directly from github.
