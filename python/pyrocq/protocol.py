@@ -447,12 +447,14 @@ class TocParams:
     """
 
     file: str
+    timeout: Optional[float] = None
 
     @classmethod
     def from_json(cls, x: Any) -> 'TocParams':
         if isinstance(x, dict):
             return cls(
                 file=_atd_read_string(x['file']) if 'file' in x else _atd_missing_json_field('TocParams', 'file'),
+                timeout=_atd_read_float(x['timeout']) if 'timeout' in x else None,
             )
         else:
             _atd_bad_json('TocParams', x)
@@ -460,6 +462,8 @@ class TocParams:
     def to_json(self) -> Any:
         res: Dict[str, Any] = {}
         res['file'] = _atd_write_string(self.file)
+        if self.timeout is not None:
+            res['timeout'] = _atd_write_float(self.timeout)
         return res
 
     @classmethod
@@ -588,6 +592,7 @@ class StartParams:
 
     file: str
     thm: str
+    timeout: Optional[float] = None
 
     @classmethod
     def from_json(cls, x: Any) -> 'StartParams':
@@ -595,6 +600,7 @@ class StartParams:
             return cls(
                 file=_atd_read_string(x['file']) if 'file' in x else _atd_missing_json_field('StartParams', 'file'),
                 thm=_atd_read_string(x['thm']) if 'thm' in x else _atd_missing_json_field('StartParams', 'thm'),
+                timeout=_atd_read_float(x['timeout']) if 'timeout' in x else None,
             )
         else:
             _atd_bad_json('StartParams', x)
@@ -603,6 +609,8 @@ class StartParams:
         res: Dict[str, Any] = {}
         res['file'] = _atd_write_string(self.file)
         res['thm'] = _atd_write_string(self.thm)
+        if self.timeout is not None:
+            res['timeout'] = _atd_write_float(self.timeout)
         return res
 
     @classmethod
@@ -1071,6 +1079,7 @@ class GetStateAtPosParams:
 
     file: str
     position: Position
+    timeout: Optional[float] = None
 
     @classmethod
     def from_json(cls, x: Any) -> 'GetStateAtPosParams':
@@ -1078,6 +1087,7 @@ class GetStateAtPosParams:
             return cls(
                 file=_atd_read_string(x['file']) if 'file' in x else _atd_missing_json_field('GetStateAtPosParams', 'file'),
                 position=Position.from_json(x['position']) if 'position' in x else _atd_missing_json_field('GetStateAtPosParams', 'position'),
+                timeout=_atd_read_float(x['timeout']) if 'timeout' in x else None,
             )
         else:
             _atd_bad_json('GetStateAtPosParams', x)
@@ -1086,6 +1096,8 @@ class GetStateAtPosParams:
         res: Dict[str, Any] = {}
         res['file'] = _atd_write_string(self.file)
         res['position'] = (lambda x: x.to_json())(self.position)
+        if self.timeout is not None:
+            res['timeout'] = _atd_write_float(self.timeout)
         return res
 
     @classmethod
@@ -1124,12 +1136,14 @@ class GetRootStateParams:
     """
 
     file: str
+    timeout: Optional[float] = None
 
     @classmethod
     def from_json(cls, x: Any) -> 'GetRootStateParams':
         if isinstance(x, dict):
             return cls(
                 file=_atd_read_string(x['file']) if 'file' in x else _atd_missing_json_field('GetRootStateParams', 'file'),
+                timeout=_atd_read_float(x['timeout']) if 'timeout' in x else None,
             )
         else:
             _atd_bad_json('GetRootStateParams', x)
@@ -1137,6 +1151,8 @@ class GetRootStateParams:
     def to_json(self) -> Any:
         res: Dict[str, Any] = {}
         res['file'] = _atd_write_string(self.file)
+        if self.timeout is not None:
+            res['timeout'] = _atd_write_float(self.timeout)
         return res
 
     @classmethod

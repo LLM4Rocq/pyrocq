@@ -2,7 +2,9 @@
    lazily, in order, keeping the state after each one. A sentence that fails
    leaves the state unchanged, so checking carries on after it (as coq-lsp
    does). When a file's text changes, the sentences that end before the first
-   changed byte keep their states and checking resumes after them. *)
+   changed byte keep their states and checking resumes after them. A
+   sentence whose check is interrupted (see [interrupt]) is not recorded:
+   it is checked again when next needed. *)
 
 module V = Vernacexpr
 
@@ -113,21 +115,45 @@ let update old ~text =
   t.root_id <- old.root_id;
   t
 
+(* ------------------------------------------------------------------------ *)
+(* Interrupted sentences                                                    *)
+
+(* Checking a sentence was interrupted: the budget of the request ran out,
+   or the sentence hit the memory limit. The request fails with this error. *)
+exception Interrupted of Exninfo.iexn
+
+(* Abandon the sentence being checked: it is not recorded, and the parser
+   goes back to the end of the last recorded sentence, so the next request
+   that needs it checks it again. Every interruption goes through here. *)
+let interrupt t iexn =
+  let ep = match Dynarray.find_last t.sentences with Some s -> s.ep | None -> 0 in
+  t.pa <- Some (parsable_at t ep);
+  raise (Interrupted iexn)
+
+(* [Rocq.exec], interrupting the current sentence of [t] when it is. *)
+let exec ?budget t st vc =
+  match Rocq.exec ?budget st vc with
+  | Error iexn, _ when Rocq.interrupted iexn -> interrupt t iexn
+  | r -> r
+
 (* The state to carry on from when [vc] failed on [st], following coq-lsp:
    a failing bullet or "}" gives up the goals in focus and runs again; a
    failing proof end is replaced by Admitted. Otherwise, [st] itself. *)
-let recover st vc =
-  let attempt st vc = match fst (Rocq.exec st vc) with Ok st' -> Some st' | Error _ -> None in
+let recover ?budget t st vc =
+  let attempt st vc = match fst (exec ?budget t st vc) with Ok st' -> Some st' | Error _ -> None in
   let fallback = Stdlib.Option.value ~default:st in
   match Rocq.recovery vc with
   | Rocq.No_recovery -> st
   | Rocq.Rerun_after_give_up -> fallback (attempt (Rocq.give_up_focused st) vc)
   | Rocq.Admit -> fallback (attempt st Rocq.admitted)
 
-(* Parse and run the next sentence; false at the end of the text. *)
-let step t =
+(* Parse and run the next sentence, within [budget] when given; false at
+   the end of the text. *)
+let step ?budget t =
   match t.pa with
   | None -> false
+  | Some _ when Stdlib.Option.fold ~none:false ~some:Rocq.exhausted budget ->
+    raise (Interrupted (Rocq.timed_out (Stdlib.Option.get budget)))
   | Some pa ->
     Rocq.activate t.ws;
     let before = (Procq.Parsable.loc pa).Loc.ep in
@@ -140,26 +166,26 @@ let step t =
        (* No progress: give up on the rest rather than loop. *)
        if (Procq.Parsable.loc pa).Loc.ep <= before then t.pa <- None
      | Rocq.Sentence (loc, vc) ->
-       let r, msgs = Rocq.exec t.last vc in
+       let r, msgs = exec ?budget t t.last vc in
        let feedback = List.map (fun (l, pp) -> (Rocq.level_code l, Rocq.pp_to_string pp)) msgs in
        let after, error =
          match r with
          | Ok st -> (st, None)
-         | Error iexn -> (recover t.last vc, Some (Rocq.error_message iexn))
+         | Error iexn -> (recover ?budget t t.last vc, Some (Rocq.error_message iexn))
        in
        t.last <- after;
        Dynarray.add_last t.sentences
          { bp = loc.Loc.bp; ep = loc.Loc.ep; vc = Some vc; after; error; feedback; id = None });
     t.pa <> None
 
-let run_all t = while step t do () done
+let run_all ?budget t = while step ?budget t do () done
 
 (* The sentence whose state is the state at byte [off]: the last one that
    starts at or before [off]. None: the root state. *)
-let sentence_at t off =
+let sentence_at ?budget t off =
   let started_after () =
     match Dynarray.find_last t.sentences with Some s -> s.bp > off | None -> false in
-  while (not (started_after ())) && step t do () done;
+  while (not (started_after ())) && step ?budget t do () done;
   let r = ref None in
   Dynarray.iter (fun s -> if s.bp <= off then r := Some s) t.sentences;
   !r
@@ -178,7 +204,7 @@ let starts_proof_named name (vc : V.vernac_control) =
 
 (* The first sentence that opens a proof of [name] (a qualified name is
    matched on its last component). *)
-let find_theorem t name =
+let find_theorem ?budget t name =
   let name = base_name name in
   let matches s = match s.vc with Some vc -> starts_proof_named name vc | None -> false in
   let found = ref None in
@@ -190,7 +216,7 @@ let find_theorem t name =
       if matches s then found := Some s;
       incr i
     end
-    else continue := step t
+    else continue := step ?budget t
   done;
   !found
 
@@ -300,8 +326,8 @@ let toc_of_sentence s =
 
 (* coq-lsp's shape: every name (constructors included) mapped to the
    elements that declare it, sorted by name. *)
-let toc t =
-  run_all t;
+let toc ?budget t =
+  run_all ?budget t;
   let elems = Dynarray.fold_left (fun acc s -> List.rev_append (toc_of_sentence s) acc) [] t.sentences in
   let elems = List.rev elems in
   let tbl = Hashtbl.create 64 in

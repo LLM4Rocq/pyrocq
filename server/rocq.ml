@@ -238,6 +238,14 @@ let refusal (vc : V.vernac_control) =
 
 exception Timed_out of float
 
+(* A time budget for a request: [total] seconds, ending at [deadline]
+   (Unix time). *)
+type budget = { total : float; deadline : float }
+
+let budget secs = { total = secs; deadline = Unix.gettimeofday () +. secs }
+let exhausted b = Unix.gettimeofday () >= b.deadline
+let timed_out b = Exninfo.capture (Timed_out b.total)
+
 let () =
   CErrors.register_handler (function
     | Timed_out s -> Some Pp.(str (Printf.sprintf "Timeout! (after %gs)" s))
@@ -257,9 +265,11 @@ let memory_limit_mb =
 
 let heap_kib () = (Gc.quick_stat ()).heap_words / 1024 * (Sys.word_size / 8)
 
-(* [f ()] under the memory limit and, when given, a timeout in seconds. *)
-let guarded ?timeout f =
+(* [f ()] under the memory limit and, when given, what is left of the
+   budget (at least 50ms, so that a sentence always gets a chance). *)
+let guarded ?budget f =
   Memprof_limits.set_global_memory_limit (heap_kib () + (memory_limit_mb * 1024));
+  let timeout = Option.map (fun b -> Float.max 0.05 (b.deadline -. Unix.gettimeofday ())) budget in
   let task () =
     try Ok (f ()) with
     | Control.Timeout -> raise Control.Timeout
@@ -272,20 +282,25 @@ let guarded ?timeout f =
   in
   match Memprof_limits.limit_global_memory timed with
   | Ok (Some r) -> r
-  | Ok None -> Error (Exninfo.capture (Timed_out (Stdlib.Option.get timeout)))
+  | Ok None -> Error (timed_out (Stdlib.Option.get budget))
   | Error _ -> Error (Exninfo.capture Out_of_memory)
   | exception e -> Error (Exninfo.capture e)
 
-(* Run one sentence on [st]. Returns the new state or the error, and the
-   messages Rocq printed meanwhile. *)
-let exec ?timeout st vc =
+(* True when [exec] failed because it was interrupted (budget exhausted,
+   memory limit reached) rather than because Rocq rejected the sentence. *)
+let interrupted ((e, _) : Exninfo.iexn) =
+  match e with Timed_out _ | Out_of_memory | Control.Timeout -> true | _ -> false
+
+(* Run one sentence on [st], within [budget] when given. Returns the new
+   state or the error, and the messages Rocq printed meanwhile. *)
+let exec ?budget st vc =
   collected := [];
   Flags.quiet := true;
   let run () = Vernacinterp.interp ~intern:Vernacinterp.fs_intern ~verbosely:true ~st vc in
   let r =
     match refusal vc with
     | Some reason -> Error (Exninfo.capture (Refused reason))
-    | None -> guarded ?timeout run
+    | None -> guarded ?budget run
   in
   (match r with Ok _ -> () | Error _ -> Vernacstate.Interp.invalidate_cache ());
   let msgs = List.rev !collected in

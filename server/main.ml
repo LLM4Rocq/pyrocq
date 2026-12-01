@@ -34,6 +34,7 @@ exception Rpc_error of int * string
 
 (* Codes kept from petanque where clients already rely on them. *)
 let rocq_error = -32003          (* Rocq rejected the command *)
+let timeout = -32004             (* the request ran out of time (or memory) *)
 let theorem_not_found = -32006
 let unknown_state = -32001
 let invalid_request = -32600
@@ -166,22 +167,23 @@ let root_state (d : Doc.t) =
 
 let feedback msgs = List.map (fun (l, pp) -> (Rocq.level_code l, Rocq.pp_to_string pp)) msgs
 
+(* The error of an interrupted request. *)
+let interrupted iexn = fail timeout (Rocq.error_message iexn)
+
 (* Parse and run every sentence of [text] from state [st]. The first error
-   aborts the run. [timeout] bounds the whole run. *)
-let run_text ?timeout st text =
+   aborts the run. [budget] bounds the whole run. *)
+let run_text ?budget st text =
   let pa = Procq.Parsable.make (Gramlib.Stream.of_string text) in
-  let t0 = Unix.gettimeofday () in
   let rec loop st fb =
     match Rocq.parse st pa with
     | Rocq.End_of_input -> (st, List.rev fb)
     | Rocq.Syntax_error (_, iexn) -> fail rocq_error (Rocq.error_message iexn)
     | Rocq.Sentence (_, vc) ->
-      let timeout =
-        Option.map (fun t -> Float.max 0.05 (t -. (Unix.gettimeofday () -. t0))) timeout in
-      let r, msgs = Rocq.exec ?timeout st vc in
+      let r, msgs = Rocq.exec ?budget st vc in
       let fb = List.rev_append (feedback msgs) fb in
       (match r with
        | Ok st' -> loop st' fb
+       | Error iexn when Rocq.interrupted iexn -> interrupted iexn
        | Error iexn -> fail rocq_error (Rocq.error_message iexn))
   in
   loop st []
@@ -217,6 +219,9 @@ let rec toc_element d (e : Doc.toc_element) : P.toc_element =
 
 let empty = `Assoc []
 
+(* The budget of a request with a [timeout] parameter: unbounded without. *)
+let budget = Option.map Rocq.budget
+
 (* One typed function per method of protocol.atd. The record type and the
    decoding/encoding around each function are generated (Methods, from
    tools/gen_methods.ml): a method missing here, or a handler of the wrong
@@ -234,7 +239,7 @@ let handlers : Methods.handlers =
     start =
       (fun p ->
          let d = doc p.file in
-         match Doc.find_theorem d p.thm with
+         match Doc.find_theorem ?budget:(budget p.timeout) d p.thm with
          | None -> fail theorem_not_found (Printf.sprintf "Theorem not found: %s" p.thm)
          | Some { error = Some m; _ } -> fail rocq_error m
          | Some s -> state (sentence_state d s));
@@ -242,19 +247,22 @@ let handlers : Methods.handlers =
       (fun p ->
          let e = lookup p.st in
          Rocq.activate e.ws;
-         let st, feedback = run_text ?timeout:p.timeout e.st p.tac in
+         let st, feedback = run_text ?budget:(budget p.timeout) e.st p.tac in
          state (register ~feedback ~ws:e.ws st));
     goals = (fun p -> goals (lookup p.st).st);
     get_state_at_pos =
       (fun p ->
          let d = doc p.file in
          let off = Doc.offset d ~line:p.position.line ~character:p.position.character in
-         state (match Doc.sentence_at d off with Some s -> sentence_state d s | None -> root_state d));
+         let s = Doc.sentence_at ?budget:(budget p.timeout) d off in
+         state (match s with Some s -> sentence_state d s | None -> root_state d));
     get_root_state = (fun p -> state (root_state (doc p.file)));
     toc =
       (fun p ->
          let d = doc p.file in
-         List.map (fun (name, elems) -> (name, List.map (toc_element d) elems)) (Doc.toc d));
+         List.map
+           (fun (name, elems) -> (name, List.map (toc_element d) elems))
+           (Doc.toc ?budget:(budget p.timeout) d));
     state_hash = (fun p -> Hashtbl.hash (J.string_of_goals_response (goals (lookup p.st).st)));
     release =
       (fun p ->
@@ -268,6 +276,7 @@ let handle meth params =
   try Methods.dispatch handlers meth params with
   | Methods.Unknown_method m -> fail method_not_found ("unknown method: " ^ m)
   | Methods.Invalid_params m -> fail invalid_params m
+  | Doc.Interrupted iexn -> interrupted iexn
 
 (* ------------------------------------------------------------------------ *)
 (* JSON-RPC loop                                                            *)

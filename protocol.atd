@@ -103,16 +103,26 @@ type set_workspace_params = {
 
 type set_workspace_response = unit_result
 
+(* Checking documents. start, get_state_at_pos, get_root_state and toc
+   check the sentences of [file] up to what they need, in order, keeping the
+   state after each one. [timeout] (seconds) is a budget for the whole
+   request (unbounded when absent). When it runs out, or when a sentence
+   hits the memory limit, the request fails with code -32004 (a message
+   starting with "Timeout" for the budget), the server stays usable, and the
+   sentence being checked is not recorded: a later request checks it again. *)
+
 (* start: the state right after the statement of [thm] in [file]. *)
 type start_params = {
   file: string;
   thm: string;
+  ?timeout: float option;
 }
 
 type start_response = state
 
 (* run: run the sentences of [tac] from [st]; the first error fails the
-   request. [timeout] (seconds) bounds the whole run. *)
+   request. [timeout] (seconds) bounds the whole run: when it runs out (or
+   a sentence hits the memory limit), the request fails with code -32004. *)
 type run_params = {
   st: int;
   tac: string;
@@ -133,6 +143,7 @@ type goals_response = goals nullable
 type get_state_at_pos_params = {
   file: string;
   position: position;
+  ?timeout: float option;
 }
 
 type get_state_at_pos_response = state
@@ -140,6 +151,7 @@ type get_state_at_pos_response = state
 (* get_root_state: the state before the first sentence of [file]. *)
 type get_root_state_params = {
   file: string;
+  ?timeout: float option;
 }
 
 type get_root_state_response = state
@@ -148,6 +160,7 @@ type get_root_state_response = state
    with the elements that declare it. *)
 type toc_params = {
   file: string;
+  ?timeout: float option;
 }
 
 type toc_response = (string * toc_element list) list

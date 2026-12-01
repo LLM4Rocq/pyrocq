@@ -7,6 +7,7 @@ so they also pin compatibility with the behaviour rocq-mcp relies on.
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from pyrocq import (
     ROCQ_ERROR,
     SERVER_DIED,
     THEOREM_NOT_FOUND,
+    TIMEOUT,
     UNKNOWN_STATE,
     Pyrocq,
     RocqError,
@@ -115,8 +117,8 @@ def test_timeout(rocq):
     s = rocq.start(str(BASIC), "l1")
     with pytest.raises(RocqError) as e:
         rocq.run(s, "let rec f n := f (S n) in f 0.", timeout=1)
-    assert e.value.code == ROCQ_ERROR
-    assert "Timeout" in e.value.message
+    assert e.value.code == TIMEOUT
+    assert e.value.message.startswith("Timeout")
     # The server is still usable afterwards.
     assert goal_types(rocq, rocq.run(s, "rewrite Nat.add_0_r.")) == ["a = a"]
 
@@ -375,3 +377,39 @@ def test_set_workspace_rereads_the_project_file(tmp_path):
         client.set_workspace(str(tmp_path))
         s = client.start(str(use), "u")
         assert goal_types(client, s) == ["v = 1"]
+
+
+LOOP = (
+    "Lemma before : True.\n"
+    "Proof. exact I. Qed.\n"
+    "Lemma loop : True.\n"
+    "Proof.\n"
+    "  let rec f n := f (S n) in f 0.\n"
+    "Admitted.\n"
+    "Lemma later : 1 = 1.\n"
+    "Proof. reflexivity. Qed.\n"
+)
+
+
+def test_document_check_budget(rocq, tmp_path):
+    p = tmp_path / "loop.v"
+    p.write_text(LOOP)
+    for _ in range(2):  # the looping sentence is not recorded: tried again
+        t0 = time.monotonic()
+        with pytest.raises(RocqError) as e:
+            rocq.start(str(p), "later", timeout=1)
+        assert time.monotonic() - t0 < 4
+        assert e.value.code == TIMEOUT
+        assert e.value.message.startswith("Timeout")
+    # The server answers other requests, and what was checked is kept.
+    assert goal_types(rocq, rocq.start(str(p), "loop", timeout=1)) == ["True"]
+    for call in (
+        lambda: rocq.get_state_at_pos(str(p), 7, 0, timeout=0.5),
+        lambda: rocq.toc(str(p), timeout=0.5),
+    ):
+        with pytest.raises(RocqError) as e:
+            call()
+        assert e.value.code == TIMEOUT
+    # Once the loop is edited away, the same request succeeds.
+    p.write_text(LOOP.replace("let rec f n := f (S n) in f 0.", "exact I."))
+    assert goal_types(rocq, rocq.start(str(p), "later", timeout=1)) == ["1 = 1"]

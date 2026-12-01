@@ -42,6 +42,7 @@ from .routes import ROUTES, Method
 
 # Error codes (kept from petanque where clients rely on them).
 ROCQ_ERROR = -32003
+TIMEOUT = -32004  # a request ran out of time (or memory) inside the server
 THEOREM_NOT_FOUND = -32006
 UNKNOWN_STATE = -32001
 CLIENT_TIMEOUT = -33000
@@ -238,17 +239,25 @@ class Pyrocq:
         else:
             self.call(Method.SET_WORKSPACE, SetWorkspaceParams(dir=self.workspace))
 
+    @staticmethod
+    def _wait(timeout: Optional[float]) -> Optional[float]:
+        """How long the client waits for a request whose *timeout* is a
+        budget inside the server: a little longer than the server."""
+        return None if timeout is None else timeout + 5.0
+
     def start(self, file: str, thm: str, timeout: Optional[float] = None) -> State:
-        """The state right after the statement of *thm* in *file*."""
-        params = StartParams(file=self._file(file), thm=thm)
-        return self._state(self.call(Method.START, params, timeout))
+        """The state right after the statement of *thm* in *file*.
+        *timeout* bounds the checking of *file* inside the server (TIMEOUT
+        error); the client waits a little longer before giving up."""
+        params = StartParams(file=self._file(file), thm=thm, timeout=timeout)
+        return self._state(self.call(Method.START, params, self._wait(timeout)))
 
     def run(self, state: State, cmd: str, timeout: Optional[float] = None) -> State:
         """Run the sentences of *cmd* from *state*.  *timeout* bounds the run
-        inside Rocq; the client waits a little longer before giving up."""
+        inside Rocq (TIMEOUT error); the client waits a little longer before
+        giving up."""
         params = RunParams(st=self._st(state), tac=cmd, timeout=timeout)
-        wait = None if timeout is None else timeout + 5.0
-        return self._state(self.call(Method.RUN, params, wait))
+        return self._state(self.call(Method.RUN, params, self._wait(timeout)))
 
     def complete_goals(
         self, state: State, timeout: Optional[float] = None
@@ -264,22 +273,32 @@ class Pyrocq:
     def get_state_at_pos(
         self, file: str, line: int, character: int, timeout: Optional[float] = None
     ) -> State:
-        """The state after the sentence at (0-based) *line*/*character*."""
+        """The state after the sentence at (0-based) *line*/*character*.
+        *timeout*: as for :meth:`start`."""
         params = GetStateAtPosParams(
-            file=self._file(file), position=Position(line=line, character=character)
+            file=self._file(file),
+            position=Position(line=line, character=character),
+            timeout=timeout,
         )
-        return self._state(self.call(Method.GET_STATE_AT_POS, params, timeout))
+        return self._state(
+            self.call(Method.GET_STATE_AT_POS, params, self._wait(timeout))
+        )
 
     def get_root_state(self, file: str, timeout: Optional[float] = None) -> State:
-        """The state before the first sentence of *file*."""
-        params = GetRootStateParams(file=self._file(file))
-        return self._state(self.call(Method.GET_ROOT_STATE, params, timeout))
+        """The state before the first sentence of *file*.  *timeout*: as for
+        :meth:`start`."""
+        params = GetRootStateParams(file=self._file(file), timeout=timeout)
+        return self._state(
+            self.call(Method.GET_ROOT_STATE, params, self._wait(timeout))
+        )
 
     def toc(
         self, file: str, timeout: Optional[float] = None
     ) -> list[tuple[str, list[TocElement]]]:
-        """Every declared name of *file*, with the elements that declare it."""
-        return self.call(Method.TOC, TocParams(file=self._file(file)), timeout)
+        """Every declared name of *file*, with the elements that declare it.
+        *timeout*: as for :meth:`start`."""
+        params = TocParams(file=self._file(file), timeout=timeout)
+        return self.call(Method.TOC, params, self._wait(timeout))
 
     def state_hash(self, state: State, timeout: Optional[float] = None) -> int:
         """A hash of the goals of *state*."""
