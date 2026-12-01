@@ -706,3 +706,27 @@ def test_state_hash_is_wide(rocq):
     # 62 bits of MD5, not OCaml's 30-bit Hashtbl.hash.
     assert all(0 <= x < 2**62 for x in (h, h_other))
     assert max(h, h_other) >= 2**30
+
+
+@rocq_compiler
+def test_failed_require_is_retried_once_a_dependency_reappears(tmp_path):
+    # Use requires Mid, which requires Dep: Dep.vo goes missing.
+    ws, use, compile_dep = dep_workspace(tmp_path)
+    compile_dep(1)
+    mid = ws / "Mid.v"
+    mid.write_text("From W Require Export Dep.\n")
+    subprocess.run(
+        ["rocq", "c", "-Q", str(ws), "W", str(mid)], check=True, capture_output=True
+    )
+    use.write_text(use.read_text().replace("Import Dep", "Import Mid"))
+    good = (ws / "Dep.vo").read_bytes()
+    (ws / "Dep.vo").unlink()
+    with Pyrocq(server=SERVER, workspace=str(ws)) as client:
+        with pytest.raises(RocqError):
+            client.start(str(use), "t")
+        (d,) = client.get_state_at_pos(str(use), 1, 0).diagnostics
+        assert "Dep" in d.message
+        (ws / "Dep.vo").write_bytes(good)
+        s = client.start(str(use), "t")
+        assert s.diagnostics == []
+        client.run(s, "reflexivity.")

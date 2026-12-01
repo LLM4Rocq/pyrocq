@@ -226,7 +226,7 @@ let run_text ?budget st text =
     | Rocq.End_of_input -> (st, List.rev fb)
     | Rocq.Syntax_error (_, iexn) -> fail rocq_error (Rocq.error_message iexn)
     | Rocq.Sentence (_, vc) ->
-      let r, msgs = Rocq.exec ?budget st vc in
+      let r, msgs, _ = Rocq.exec ?budget st vc in
       let fb = List.rev_append (feedback msgs) fb in
       (match r with
        | Ok st' -> loop st' fb

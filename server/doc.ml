@@ -7,13 +7,14 @@
    it is checked again when next needed.
 
    Each sentence also records the compiled library files (.vo, or .vos) it
-   loaded, with their stamps (see [Rocq.stamp]); so does the root (Prelude).
-   A Require that failed records the files of the libraries it names, or
-   their names when the load path does not resolve them (see
-   [Rocq.failed_require_deps]). When one of them changed on disk (or a
-   missing library appeared), [refresh] checks the document again from the
-   first sentence concerned (from the root, for the root's). States already
-   handed out are unaffected. *)
+   loaded or failed to load, with their stamps (see [Rocq.stamp]), and the
+   libraries it needed that the load path did not resolve; so does the root
+   (Prelude). A Require that failed also records the libraries it names
+   that it did not get to load: their files, or their names when the load
+   path does not resolve them (see [Rocq.exec]). When one of them changed
+   on disk (or a missing library appeared), [refresh] checks the document
+   again from the first sentence concerned (from the root, for the root's).
+   States already handed out are unaffected. *)
 
 module V = Vernacexpr
 
@@ -144,14 +145,14 @@ let interrupt t iexn =
 (* [Rocq.exec], interrupting the current sentence of [t] when it is. *)
 let exec ?budget t st vc =
   match Rocq.exec ?budget st vc with
-  | Error iexn, _ when Rocq.interrupted iexn -> interrupt t iexn
+  | Error iexn, _, _ when Rocq.interrupted iexn -> interrupt t iexn
   | r -> r
 
 (* The state to carry on from when [vc] failed on [st], following coq-lsp:
    a failing bullet or "}" gives up the goals in focus and runs again; a
    failing proof end is replaced by Admitted. Otherwise, [st] itself. *)
 let recover ?budget t st vc =
-  let attempt st vc = match fst (exec ?budget t st vc) with Ok st' -> Some st' | Error _ -> None in
+  let attempt st vc = match exec ?budget t st vc with Ok st', _, _ -> Some st' | Error _, _, _ -> None in
   let fallback = Stdlib.Option.value ~default:st in
   match Rocq.recovery vc with
   | Rocq.No_recovery -> st
@@ -179,13 +180,7 @@ let step ?budget t =
      | Rocq.Sentence (loc, vc) ->
        (* [parse] left the global state at [t.last]; after a success, it is
           the new state. *)
-       let loaded = Rocq.loaded_libraries () in
-       let r, msgs = exec ?budget t t.last vc in
-       let deps =
-         match r with
-         | Ok _ -> Rocq.new_library_files loaded
-         | Error _ -> Rocq.failed_require_deps vc
-       in
+       let r, msgs, deps = exec ?budget t t.last vc in
        let feedback = List.map (fun (l, pp) -> (Rocq.level_code l, Rocq.pp_to_string pp)) msgs in
        let after, error =
          match r with
@@ -203,7 +198,7 @@ let step ?budget t =
    library file, a load path lookup per missing library. *)
 let refresh t =
   let changed (d : Rocq.dep) =
-    (match d with Missing _ -> Rocq.activate t.ws | File _ -> ());
+    (match d with Missing _ | Absent _ -> Rocq.activate t.ws | File _ -> ());
     Rocq.changed d
   in
   if List.exists changed t.root_deps then make ~ws:t.ws ~path:t.path ~text:t.text ()

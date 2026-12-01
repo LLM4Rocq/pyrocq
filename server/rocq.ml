@@ -188,10 +188,13 @@ let stamp file =
 
 (* What a sentence depends on in the file system: a compiled library file
    (.vo, or .vos when Rocq loads those) and its stamp when the sentence
-   was checked, or a library a failed Require named but the load path did
-   not resolve (the root of its "From", and its name). *)
+   was checked; a library Rocq asked for but the load path did not resolve
+   (a dependency of a library being loaded); or a library a failed Require
+   named but the load path did not resolve (the root of its "From", and its
+   name). *)
 type dep =
   | File of string * stamp
+  | Absent of Names.DirPath.t
   | Missing of Names.DirPath.t option * Libnames.qualid
 
 let file f = File (f, stamp f)
@@ -201,13 +204,14 @@ let file f = File (f, stamp f)
    currently active). A stat or a lookup, no loading. *)
 let changed = function
   | File (f, st) -> stamp f <> st
+  | Absent dp -> Result.is_ok (Loadpath.locate_absolute_library dp)
   | Missing (root, qid) -> Result.is_ok (Loadpath.locate_qualified_library ?root qid)
 
 (* ------------------------------------------------------------------------ *)
 (* Loading compiled libraries                                               *)
 
-(* Rocq loads a library through an [intern] function that reads its .vo
-   from disk ([Vernacinterp.fs_intern]); every document (and every state
+(* Rocq loads a library through an [intern] function, given to every
+   command, that reads it from disk; every document (and every state
    lineage) that requires it would read it again and keep its own copy.
    [intern] reads each library file once per process instead: it keeps the
    loaded library with the file and stamp it was read from, and returns it
@@ -223,52 +227,45 @@ let changed = function
    tables of [Library]): keeping one entry per library name, replaced by
    every read, keeps those tables pointing at the file of the cached
    library. What a hit does not repeat: the warning a deprecated library
-   gives when required transitively (off by default) is given once. *)
+   gives when required transitively (off by default) is given once.
+
+   Rocq asks [intern] for each library a command loads that its state has
+   not loaded yet (the libraries it names and their dependencies), and only
+   for those: [intern] records each one in [loads], loaded or not, as the
+   sentence's dependencies. A miss reads the file as Rocq's own
+   [Vernacinterp.fs_intern] does (locate, then [Library.intern_from_file],
+   which catches read errors and gives the provenance), except for the
+   [FileDependency] and [FileLoaded] feedback that nothing here listens to. *)
 module Dirpath_table = Hashtbl.Make (Names.DirPath)
 
 let libraries : (string * stamp * Library.library_t) Dirpath_table.t = Dirpath_table.create 64
 
+let loads : dep list ref = ref []
+
 let intern : Library.Intern.t = fun dp ->
   match Loadpath.locate_absolute_library dp with
-  | Error _ -> Vernacinterp.fs_intern dp (* raises the load path's error *)
+  | Error e ->
+    loads := Absent dp :: !loads;
+    Loadpath.Error.raise dp e
   | Ok file ->
     let st = stamp file in
+    loads := File (file, st) :: !loads;
     match Dirpath_table.find_opt libraries dp with
-    | Some (f, st', lib) when f = file && st' = st && st <> None ->
-      (* What fs_intern reports: [failed_require_deps] relies on the first. *)
-      let name = Names.DirPath.to_string dp in
-      Feedback.feedback (Feedback.FileDependency (Some file, name));
-      Feedback.feedback (Feedback.FileLoaded (name, file));
-      (Ok lib, ("file", file))
+    | Some (f, st', lib) when f = file && st' = st && st <> None -> (Ok lib, ("file", file))
     | _ ->
-      let r, provenance = Vernacinterp.fs_intern dp in
+      let r, provenance = Library.intern_from_file file in
       (match r with
        | Ok lib when st <> None -> Dirpath_table.replace libraries dp (file, st, lib)
        | _ -> Dirpath_table.remove libraries dp);
       (r, provenance)
 
-(* The libraries loaded in the current (global) state. *)
-let loaded_libraries () = Library.loaded_libraries ()
-
-(* The files of the libraries loaded in the current state that are not in
-   [before] (as given by [loaded_libraries]), found in the active load path
-   as Rocq finds them. Libraries are only ever added, so the same number of
-   libraries means the same libraries. *)
-module Dirpaths = Set.Make (Names.DirPath)
-
-let new_library_files before : dep list =
-  let now = loaded_libraries () in
-  if List.compare_lengths now before = 0 then []
-  else
-    let old = Dirpaths.of_list before in
-    List.filter_map
-      (fun d ->
-         if Dirpaths.mem d old then None
-         else
-           match Loadpath.locate_absolute_library d with
-           | Ok f -> Some (file f)
-           | Error _ -> None)
-      now
+(* [f ()], and the libraries it asked [intern] for. *)
+let recording_loads f =
+  loads := [];
+  let r = f () in
+  let l = List.sort_uniq compare !loads in
+  loads := [];
+  (r, l)
 
 (* The state before the first sentence of [file] in workspace [ws]: Rocq's
    per-document initialisation (load path, kernel flags), then the library
@@ -280,21 +277,20 @@ let document_root ws file =
   (* Rocq's per-document initialisation, on the base state. *)
   active := None;
   activate ws;
-  Coqinit.start_library ~intern ~top:(library_name ws file)
-    (Coqargs.injection_commands ws.opts);
+  let (), deps =
+    recording_loads (fun () ->
+        Coqinit.start_library ~intern ~top:(library_name ws file)
+          (Coqargs.injection_commands ws.opts))
+  in
   if Compat.silenced_warnings <> [] then
     CWarnings.set_flags
       (String.concat "," (CWarnings.get_flags () :: List.map (( ^ ) "-") Compat.silenced_warnings));
-  (Vernacstate.freeze_full_state (), new_library_files [])
+  (Vernacstate.freeze_full_state (), deps)
 
 (* ------------------------------------------------------------------------ *)
 (* Messages printed by Rocq during a sentence                               *)
 
 let collected : (Feedback.level * Pp.t) list ref = ref []
-
-(* The library files Rocq located while running the current sentence (it
-   reports each one before loading it). *)
-let located : string list ref = ref []
 
 let () =
   Feedback.warn_no_listeners := false;
@@ -302,7 +298,6 @@ let () =
     (Feedback.add_feeder (fun fb ->
          match fb.Feedback.contents with
          | Feedback.Message (lvl, _, _, pp) -> collected := (lvl, pp) :: !collected
-         | Feedback.FileDependency (Some f, _) -> located := f :: !located
          | _ -> ()))
 
 (* LSP-style severities, as coq-lsp reports them. *)
@@ -455,29 +450,13 @@ let guarded ?budget f =
 let interrupted ((e, _) : Exninfo.iexn) =
   match e with Timed_out _ | Out_of_memory | Control.Timeout -> true | _ -> false
 
-(* Run one sentence on [st], within [budget] when given. Returns the new
-   state or the error, and the messages Rocq printed meanwhile. *)
-let exec ?budget st vc =
-  collected := [];
-  located := [];
-  Flags.quiet := true;
-  let run () = Vernacinterp.interp ~intern ~verbosely:true ~st vc in
-  let r =
-    match refusal vc with
-    | Some reason -> Error (Exninfo.capture (Refused reason))
-    | None -> guarded ?budget run
-  in
-  (match r with Ok _ -> () | Error _ -> Vernacstate.Interp.invalidate_cache ());
-  let msgs = List.rev !collected in
-  collected := [];
-  r, msgs
-
-(* What a Require [vc] that just failed depends on, so that it is checked
-   again once that changes: the files Rocq located while running it (a
-   library that failed to load, or one of its dependencies), and each
-   library it names, as Rocq resolves it in the active load path: its file,
-   or the unresolved name. Nothing for other sentences. *)
-let failed_require_deps (vc : V.vernac_control) =
+(* What a Require [vc] that failed also depends on, besides the libraries
+   it asked [intern] for ([loaded]): each library it names that never
+   reached [intern] (Rocq resolves every name before loading any), as Rocq
+   resolves it in the active load path: its file, or the unresolved name,
+   so that it is checked again once that changes. Nothing for other
+   sentences. *)
+let unloaded_named (vc : V.vernac_control) loaded =
   match vc.v.expr with
   | VernacSynterp (VernacRequire (from, _, qids)) ->
     let root =
@@ -487,17 +466,34 @@ let failed_require_deps (vc : V.vernac_control) =
            Libnames.add_dirpath_suffix dir id)
         from
     in
-    let named (qid, _) =
-      match Loadpath.locate_qualified_library ?root qid with
-      | Ok (_, f) -> file f
-      | Error _ -> Missing (root, qid)
-    in
-    let files = List.sort_uniq String.compare !located in
-    List.map file files
-    @ List.filter
-        (function File (f, _) -> not (List.mem f files) | Missing _ -> true)
-        (List.map named qids)
+    let was_loaded f = List.exists (function File (f', _) -> f' = f | _ -> false) loaded in
+    List.filter_map
+      (fun (qid, _) ->
+         match Loadpath.locate_qualified_library ?root qid with
+         | Ok (_, f) -> if was_loaded f then None else Some (file f)
+         | Error _ -> Some (Missing (root, qid)))
+      qids
   | _ -> []
+
+(* Run one sentence on [st], within [budget] when given. Returns the new
+   state or the error, the messages Rocq printed meanwhile, and what the
+   sentence depends on in the file system: the libraries it loaded, or
+   failed to (see [intern] and [unloaded_named]). *)
+let exec ?budget st vc =
+  collected := [];
+  Flags.quiet := true;
+  let run () = Vernacinterp.interp ~intern ~verbosely:true ~st vc in
+  let r, loaded =
+    recording_loads (fun () ->
+        match refusal vc with
+        | Some reason -> Error (Exninfo.capture (Refused reason))
+        | None -> guarded ?budget run)
+  in
+  (match r with Ok _ -> () | Error _ -> Vernacstate.Interp.invalidate_cache ());
+  let msgs = List.rev !collected in
+  collected := [];
+  let deps = match r with Ok _ -> loaded | Error _ -> loaded @ unloaded_named vc loaded in
+  r, msgs, deps
 
 let error_message ((e, info) : Exninfo.iexn) =
   pp_to_string (CErrors.iprint (e, info))
