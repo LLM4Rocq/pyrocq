@@ -11,8 +11,7 @@
      displays them: (names, body, type), most recent first
    - [abbreviation_name e]: the name an abbreviation ("Notation f := ...")
      declares, when [e] is one
-   - [vo_path ~implicit ~unix_path ~coq_path]: a recursive load path entry
-   - [is_redirect flag]: whether a control flag is "Redirect" 
+   - [is_redirect flag]: whether a control flag is "Redirect"
    - [silenced_warnings]: warnings coq-lsp's petanque never reported, turned
      off in every document so clients see the same feedback across versions *)
 
@@ -102,20 +101,6 @@ let abbreviation_name : Vernacexpr.synpure_vernac_expr -> Names.lident option = 
 let abbreviation_name : Vernacexpr.synpure_vernac_expr -> Names.lident option = function
   | VernacSyntacticDefinition (lid, _, _) -> Some lid
   | _ -> None
-|};
-
-  (* Load path entries gained an [installed] flag. *)
-  if since (9, 1) then
-    print_string
-      {|
-let vo_path ~implicit ~unix_path ~coq_path : Loadpath.vo_path =
-  { implicit; unix_path; coq_path; recursive = true; installed = false }
-|}
-  else
-    print_string
-      {|
-let vo_path ~implicit ~unix_path ~coq_path : Loadpath.vo_path =
-  { implicit; unix_path; coq_path; recursive = true }
 |};
 
   (* Control flags gained a location. *)

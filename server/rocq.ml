@@ -126,22 +126,22 @@ let workspace ~args ~warnings dir =
 
 (* The load path is global to the process, not part of a state: before
    running anything for a workspace, make it exactly Rocq's own entries plus
-   that workspace's. *)
+   that workspace's. The workspace's entries are those Rocq's per-document
+   initialisation adds for its options: -Q/-R, and -package (9.3 on). It
+   also sets the kernel flags of the current state, which are overwritten
+   when a state is unfrozen, and process-wide settings of the workspace
+   (output directories). *)
 let active : workspace option ref = ref None
 
 let activate ws =
   match !active with
   | Some a when a == ws -> ()
   | _ ->
+    active := None;
     List.iter
       (fun p -> if not (List.mem p !base_load_paths) then Loadpath.remove_load_path p)
       (physical_load_paths ());
-    List.iter
-      (fun (x : Coqargs.vo_path) ->
-         Loadpath.add_vo_path
-           (Compat.vo_path ~implicit:x.implicit ~unix_path:x.unix_path
-              ~coq_path:(Libnames.dirpath_of_string x.rocq_path)))
-      ws.opts.pre.vo_includes;
+    Coqinit.init_document ws.opts;
     active := Some ws
 
 (* The library name of [file], as coq-lsp computes it: the logical path of
@@ -164,9 +164,7 @@ let library_name ws file =
 let document_root ws file =
   let base = init () in
   Vernacstate.unfreeze_full_state base;
-  activate ws;
-  Coqinit.init_document ws.opts;
-  (* init_document added the workspace's paths again: keep one copy. *)
+  (* Rocq's per-document initialisation, on the base state. *)
   active := None;
   activate ws;
   Coqinit.start_library ~intern:Vernacinterp.fs_intern ~top:(library_name ws file)

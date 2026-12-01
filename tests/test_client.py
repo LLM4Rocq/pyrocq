@@ -5,6 +5,7 @@ so they also pin compatibility with the behaviour rocq-mcp relies on.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -500,3 +501,38 @@ def test_process_commands_are_refused(rocq, tmp_path, cmd, reason):
     p.write_text(f"{cmd}\nLemma k : True.\n")
     (d,) = rocq.start(str(p), "k").diagnostics
     assert reason in d.message
+
+
+@rocq_compiler
+def test_package_load_path_survives_workspace_switches(tmp_path, monkeypatch):
+    # A findlib package providing the Rocq library MyPkg.Lib.
+    pkg = tmp_path / "findlib" / "mypkg"
+    (pkg / "rocq.d").mkdir(parents=True)
+    (pkg / "META").write_text('version = "1"\nrocqpath = "MyPkg"\n')
+    (pkg / "rocq.d" / "Lib.v").write_text("Definition w := 7.\n")
+    subprocess.run(
+        ["rocq", "c", "-Q", str(pkg / "rocq.d"), "MyPkg", "Lib.v"],
+        cwd=pkg / "rocq.d",
+        check=True,
+        capture_output=True,
+    )
+    path = os.environ.get("OCAMLPATH")
+    paths = [str(tmp_path / "findlib")] + ([path] if path else [])
+    monkeypatch.setenv("OCAMLPATH", os.pathsep.join(paths))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "_RocqProject").write_text("-arg -package -arg mypkg\n")
+    use = ws / "Use.v"
+    use.write_text("From MyPkg Require Import Lib.\nLemma u : w = 7.\nProof.\n")
+    with Pyrocq(server=SERVER) as client:
+        version = client.initialize().rocq_version
+        if tuple(map(int, re.findall(r"\d+", version)[:2])) < (9, 3):
+            pytest.skip("-package needs Rocq 9.3")
+        assert client.set_workspace(str(ws)) == []
+        s = client.start(str(use), "u")
+        assert s.diagnostics == []
+        # Switching to another workspace and back keeps the package's path.
+        client.set_workspace(str(DATA))
+        client.start(str(BASIC), "l1")
+        assert client.run(s, "Eval compute in w.").feedback[0][1].startswith("     = 7")
+        client.run(client.get_root_state(str(use)), "From MyPkg Require Import Lib.")
