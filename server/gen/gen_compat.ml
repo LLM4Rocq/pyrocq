@@ -12,6 +12,7 @@
    - [abbreviation_name e]: the name an abbreviation ("Notation f := ...")
      declares, when [e] is one
    - [vo_path ~implicit ~unix_path ~coq_path]: a recursive load path entry
+   - [is_redirect flag]: whether a control flag is "Redirect" 
    - [silenced_warnings]: warnings coq-lsp's petanque never reported, turned
      off in every document so clients see the same feedback across versions *)
 
@@ -115,6 +116,20 @@ let vo_path ~implicit ~unix_path ~coq_path : Loadpath.vo_path =
       {|
 let vo_path ~implicit ~unix_path ~coq_path : Loadpath.vo_path =
   { implicit; unix_path; coq_path; recursive = true }
+|};
+
+  (* Control flags gained a location. *)
+  if since (9, 2) then
+    print_string
+      {|
+let is_redirect (f : Vernacexpr.control_flag) =
+  match f.CAst.v with ControlRedirect _ -> true | _ -> false
+|}
+  else
+    print_string
+      {|
+let is_redirect (f : Vernacexpr.control_flag) =
+  match f with ControlRedirect _ -> true | _ -> false
 |};
 
   (* 9.3 warns when a proof does not start with "Proof." -- every proof run

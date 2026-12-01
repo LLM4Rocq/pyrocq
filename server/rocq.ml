@@ -265,14 +265,21 @@ let () =
     | _ -> None)
 
 (* Sentences that would rewind the document or read the terminal break the
-   explicit-state model and are refused. *)
+   explicit-state model and are refused, and so are those that act on the
+   server process rather than on a state: changing its working directory
+   (for every document) or writing files. *)
 let refusal (vc : V.vernac_control) =
-  match vc.v.expr with
-  | e when Vernacprop.is_navigation_vernac e || Vernacprop.is_undo e ->
-    Some "it would rewind the document"
-  | VernacSynPure VernacRestart -> Some "it would rewind the proof"
-  | e when Vernacprop.is_debug e -> Some "it would read the terminal"
-  | _ -> None
+  if List.exists Compat.is_redirect vc.v.control then
+    Some "Redirect would write a file"
+  else
+    match vc.v.expr with
+    | e when Vernacprop.is_navigation_vernac e || Vernacprop.is_undo e ->
+      Some "it would rewind the document"
+    | VernacSynPure VernacRestart -> Some "it would rewind the proof"
+    | e when Vernacprop.is_debug e -> Some "it would read the terminal"
+    | VernacSynterp (VernacChdir (Some _)) ->
+      Some "Cd would change the working directory of every document"
+    | _ -> None
 
 (* ------------------------------------------------------------------------ *)
 (* Guarded execution                                                        *)

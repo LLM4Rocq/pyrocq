@@ -481,3 +481,22 @@ def test_project_warnings_are_reported(tmp_path):
         assert "-no-such-option" in w
         assert client.initialize().warnings == [w]
         assert client.set_workspace(str(DATA)) == []
+
+
+@pytest.mark.parametrize(
+    "cmd,reason",
+    [('Cd "/".', "working directory"), ('Redirect "out" Check 1.', "write a file")],
+)
+def test_process_commands_are_refused(rocq, tmp_path, cmd, reason):
+    root = rocq.get_root_state(str(BASIC))
+    with pytest.raises(RocqError) as e:
+        rocq.run(root, cmd)
+    assert e.value.code == ROCQ_ERROR
+    assert "pyrocq refuses this command" in e.value.message
+    assert reason in e.value.message
+    assert rocq.run(root, "Check 1.")
+    # Refused in documents too.
+    p = tmp_path / "refused.v"
+    p.write_text(f"{cmd}\nLemma k : True.\n")
+    (d,) = rocq.start(str(p), "k").diagnostics
+    assert reason in d.message
