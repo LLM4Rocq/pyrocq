@@ -318,12 +318,17 @@ let top_proof (st : Vernacstate.t) =
 
 let proof_data st = Option.map (fun p -> Proof.data (Declare.Proof.get p)) (top_proof st)
 
-(* True when no proof is open, or the open proof has no goal left (focused
-   or not), as petanque reports it. *)
+(* True when no proof is open, or the open proof has no goal left: none
+   focused, unfocused, shelved or given up. Then Qed succeeds (modulo the
+   universe and guard checks it does). *)
 let proof_finished st =
   match proof_data st with
   | None -> true
-  | Some d -> d.goals = [] && List.for_all (fun (l, r) -> l = [] && r = []) d.stack
+  | Some d ->
+    d.goals = []
+    && List.for_all (fun (l, r) -> l = [] && r = []) d.stack
+    && List.for_all (fun e -> not (Evd.is_undefined d.sigma e)) (Evd.shelf d.sigma)
+    && Evar.Set.is_empty (Evd.given_up d.sigma)
 
 type hyp = { names : string list; ty : string; def : string option }
 type goal = { hyps : hyp list; concl : string }

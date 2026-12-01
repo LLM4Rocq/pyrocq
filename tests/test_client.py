@@ -413,3 +413,14 @@ def test_document_check_budget(rocq, tmp_path):
     # Once the loop is edited away, the same request succeeds.
     p.write_text(LOOP.replace("let rec f n := f (S n) in f 0.", "exact I."))
     assert goal_types(rocq, rocq.start(str(p), "later", timeout=1)) == ["1 = 1"]
+
+
+@pytest.mark.parametrize("tactic", ["shelve", "admit"])
+def test_proof_not_finished_with_shelved_or_given_up_goals(rocq, tactic):
+    root = rocq.get_root_state(str(BASIC))
+    s = rocq.run(root, "Goal True /\\ True.")
+    s = rocq.run(s, f"split. {tactic}. exact I.")
+    assert goal_types(rocq, s) == []
+    assert not s.proof_finished
+    done = rocq.run(root, "Goal True /\\ True. split. exact I. exact I.")
+    assert done.proof_finished
