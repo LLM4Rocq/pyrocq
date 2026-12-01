@@ -12,13 +12,12 @@ module J = Protocol_j
 let version = "0.1.0"
 
 let proto_in, proto_out =
-  let i = Unix.in_channel_of_descr (Unix.dup ~cloexec:true Unix.stdin)
+  let i = Unix.dup ~cloexec:true Unix.stdin
   and o = Unix.out_channel_of_descr (Unix.dup ~cloexec:true Unix.stdout) in
   let null = Unix.openfile "/dev/null" [ Unix.O_RDONLY ] 0 in
   Unix.dup2 null Unix.stdin;
   Unix.close null;
   Unix.dup2 Unix.stderr Unix.stdout;
-  set_binary_mode_in i true;
   set_binary_mode_out o true;
   (i, o)
 
@@ -26,6 +25,47 @@ let send line =
   output_string proto_out line;
   output_char proto_out '\n';
   flush proto_out
+
+(* Requests are read from [proto_in] through [unread]: what was read and
+   not consumed yet. Unlike the buffer of an in_channel, it can be looked
+   at (see [request_waiting]). *)
+let unread = ref ""
+let chunk = Bytes.create 65536
+
+(* The next line (without its newline), None at end of input. *)
+let input_line () =
+  let line = Buffer.create 256 in
+  let rec go () =
+    match String.index_opt !unread '\n' with
+    | Some i ->
+      Buffer.add_substring line !unread 0 i;
+      unread := String.sub !unread (i + 1) (String.length !unread - i - 1);
+      Some (Buffer.contents line)
+    | None -> (
+      Buffer.add_string line !unread;
+      unread := "";
+      match Unix.read proto_in chunk 0 (Bytes.length chunk) with
+      | 0 -> if Buffer.length line = 0 then None else Some (Buffer.contents line)
+      | n ->
+        unread := Bytes.sub_string chunk 0 n;
+        go ()
+      | exception Unix.Unix_error (Unix.EINTR, _, _) -> go ())
+  in
+  go ()
+
+(* True when the client already sent more (a request, or the end of its
+   input): read but not consumed, or ready to be read. *)
+let request_waiting () =
+  !unread <> ""
+  ||
+  match Unix.select [ proto_in ] [] [] 0. with
+  | r, _, _ -> r <> []
+  | exception Unix.Unix_error _ -> false
+
+(* PYROCQ_DEBUG set: the server reports on stderr what it does between
+   requests (see [reclaim]). *)
+let debug = Sys.getenv_opt "PYROCQ_DEBUG" <> None
+let log m = if debug then prerr_endline ("pyrocq-server: " ^ m)
 
 (* ------------------------------------------------------------------------ *)
 (* Errors                                                                   *)
@@ -334,15 +374,22 @@ let handle meth params =
    forced here, collect (and compact, which gives free memory back to the
    system): its cost, proportional to the live heap (a quarter of a second
    for Arith's), is paid at most once per doubling, and never below 256 MB.
-   This keeps a server that checks one-off files at a few hundred MB. *)
+   This keeps a server that checks one-off files at a few hundred MB.
+
+   It is paid outside any request's budget: when the client already sent
+   its next request, collecting is postponed until after that request, so
+   that the request is not delayed past what the client waits for. *)
 let collected_heap = ref 0
 
 let reclaim () =
   let heap = (Gc.quick_stat ()).heap_words in
-  if heap > max (2 * !collected_heap) (256 * 1024 * 1024 / (Sys.word_size / 8)) then begin
-    Gc.compact ();
-    collected_heap := (Gc.quick_stat ()).heap_words
-  end
+  if heap > max (2 * !collected_heap) (256 * 1024 * 1024 / (Sys.word_size / 8)) then
+    if request_waiting () then log "compaction postponed: a request is waiting"
+    else begin
+      Gc.compact ();
+      collected_heap := (Gc.quick_stat ()).heap_words;
+      log "compacted"
+    end
 
 (* ------------------------------------------------------------------------ *)
 (* JSON-RPC loop                                                            *)
@@ -356,7 +403,7 @@ let reply_error id code message =
 
 let serve () =
   let rec loop () =
-    match In_channel.input_line proto_in with
+    match input_line () with
     | None -> ()
     | Some line when String.trim line = "" -> loop ()
     | Some line ->

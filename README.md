@@ -166,6 +166,7 @@ To add a new method:
 
 **Subprocess Errors**
 - Ensure `pyrocq-server` command is available in PATH: `which pyrocq-server`
+- With `PYROCQ_DEBUG` set, the server reports on stderr what it does between requests (memory compaction)
 - Or set `PYROCQ_SERVER` to the path of the binary
 - Check that the `pyrocq-server` process can access your Rocq files
 

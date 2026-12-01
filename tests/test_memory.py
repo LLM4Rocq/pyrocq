@@ -1,9 +1,15 @@
 """Memory use of the server: compiled libraries are loaded once per process
 and shared by every document, and the documents it keeps are bounded."""
 
+import json
+import os
+import select
+import subprocess
+import time
+
 import pytest
 
-from pyrocq import INVALID_PARAMS, UNKNOWN_STATE, Pyrocq, RocqError
+from pyrocq import INVALID_PARAMS, MEMORY_LIMIT, UNKNOWN_STATE, Pyrocq, RocqError
 from test_client import SERVER, dep_workspace, make_workspace, rocq_compiler
 
 pytestmark = pytest.mark.skipif(SERVER is None, reason="pyrocq-server not built")
@@ -117,3 +123,58 @@ def test_one_off_files_do_not_accumulate(tmp_path):
             f.unlink()
         # Each new document used to read Arith again (~90 MB) and stay.
         assert (rss() - base) / n < 20
+
+
+def test_compaction_waits_for_a_pending_request(tmp_path):
+    # Collecting the heap after an answer is postponed while the client's
+    # next request is already waiting, and done once nothing waits.
+    env = dict(os.environ, PYROCQ_DEBUG="1", PYROCQ_MEMORY_MB="300")
+    p = subprocess.Popen(
+        [SERVER],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        cwd=tmp_path,
+    )
+
+    def send(*requests):
+        p.stdin.write(b"".join(json.dumps(r).encode() + b"\n" for r in requests))
+        p.stdin.flush()
+
+    def request(id, method, params):
+        return {"jsonrpc": "2.0", "id": id, "method": method, "params": params}
+
+    def answer():
+        return json.loads(p.stdout.readline())
+
+    def log_line(deadline):
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([p.stderr], [], [], 1)
+            if ready:
+                line = p.stderr.readline().decode()
+                if line.startswith("pyrocq-server: "):
+                    return line.strip()
+        pytest.fail("no log line")
+
+    f = tmp_path / "f.v"
+    f.write_text("")
+    try:
+        send(request(1, "get_root_state", {"file": str(f)}))
+        root = answer()["result"]["st"]
+        # The heap grows by 300 MB (over the 256 MB where collecting
+        # starts); the next request is sent with it.
+        send(
+            request(2, "run", {"st": root, "tac": "Eval cbv in Nat.pow 2 24."}),
+            request(3, "goals", {"st": root}),
+        )
+        assert answer()["error"]["code"] == MEMORY_LIMIT
+        assert answer() == {"jsonrpc": "2.0", "id": 3, "result": None}
+        deadline = time.monotonic() + 60
+        assert "postponed" in log_line(deadline)
+        assert "compacted" in log_line(deadline)
+    finally:
+        p.kill()
+        p.wait()
+        for s in (p.stdin, p.stdout, p.stderr):
+            s.close()
