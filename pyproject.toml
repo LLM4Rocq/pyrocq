@@ -8,7 +8,7 @@ license = {text = "Apache-2.0"}
 dependencies = []
 
 [dependency-groups]
-dev = ["pytest>=8", "black"]
+dev = ["pytest>=8", "black", "psutil"]
 
 [build-system]
 requires = ["hatchling"]

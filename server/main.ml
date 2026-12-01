@@ -126,11 +126,40 @@ let workspace_of_file path =
     workspaces None
   |> function Some ws -> ws | None -> current_workspace ()
 
-let docs : (string, Doc.t) Hashtbl.t = Hashtbl.create 16
+(* The documents checked so far, by absolute path, and when each was last
+   used. Their number is bounded (PYROCQ_MAX_DOCUMENTS, default 64): the
+   least recently used document is dropped to make room for a new one, and
+   so is a document whose file no longer exists (checked when a new
+   document is opened, one stat per document, and when the file cannot be
+   read). Dropping a document drops the states it kept; the states it
+   handed out stay valid until released. *)
+let max_documents =
+  match Option.bind (Sys.getenv_opt "PYROCQ_MAX_DOCUMENTS") int_of_string_opt with
+  | Some n when n > 0 -> n
+  | _ -> 64
+
+type cached = { d : Doc.t; used : int }
+
+let docs : (string, cached) Hashtbl.t = Hashtbl.create 16
+let clock = ref 0
+
+let make_room () =
+  let gone = Hashtbl.fold (fun p _ l -> if Sys.file_exists p then l else p :: l) docs [] in
+  List.iter (Hashtbl.remove docs) gone;
+  while Hashtbl.length docs >= max_documents do
+    let oldest =
+      Hashtbl.fold
+        (fun p c o -> match o with Some (_, u) when u <= c.used -> o | _ -> Some (p, c.used))
+        docs None
+    in
+    Option.iter (fun (p, _) -> Hashtbl.remove docs p) oldest
+  done
 
 let read_file p =
   try In_channel.with_open_bin p In_channel.input_all
-  with Sys_error m -> fail invalid_params m
+  with Sys_error m ->
+    Hashtbl.remove docs p;
+    fail invalid_params m
 
 let doc path =
   let path = absolute path in
@@ -138,12 +167,15 @@ let doc path =
   let ws = workspace_of_file path in
   let d =
     match Hashtbl.find_opt docs path with
-    | Some d when d.Doc.ws != ws -> Doc.make ~ws ~path ~text ()
-    | Some d when d.Doc.text = text -> Doc.refresh d
-    | Some d -> Doc.refresh (Doc.update d ~text)
-    | None -> Doc.make ~ws ~path ~text ()
+    | Some { d; _ } when d.Doc.ws != ws -> Doc.make ~ws ~path ~text ()
+    | Some { d; _ } when d.Doc.text = text -> Doc.refresh d
+    | Some { d; _ } -> Doc.refresh (Doc.update d ~text)
+    | None ->
+      make_room ();
+      Doc.make ~ws ~path ~text ()
   in
-  Hashtbl.replace docs path d;
+  incr clock;
+  Hashtbl.replace docs path { d; used = !clock };
   d
 
 (* The ids of a document's states are cached in the document; a cached id
@@ -286,6 +318,26 @@ let handle meth params =
   | Doc.Interrupted iexn -> interrupted iexn
 
 (* ------------------------------------------------------------------------ *)
+(* Reclaiming memory                                                        *)
+
+(* Rocq's GC settings (space_overhead 200) suit a short-lived rocq compile,
+   and the major GC lags far behind a server that drops documents and
+   checks new ones: the major heap grew to five times what was live. After
+   each request, when the major heap has doubled since the last collection
+   forced here, collect (and compact, which gives free memory back to the
+   system): its cost, proportional to the live heap (a quarter of a second
+   for Arith's), is paid at most once per doubling, and never below 256 MB.
+   This keeps a server that checks one-off files at a few hundred MB. *)
+let collected_heap = ref 0
+
+let reclaim () =
+  let heap = (Gc.quick_stat ()).heap_words in
+  if heap > max (2 * !collected_heap) (256 * 1024 * 1024 / (Sys.word_size / 8)) then begin
+    Gc.compact ();
+    collected_heap := (Gc.quick_stat ()).heap_words
+  end
+
+(* ------------------------------------------------------------------------ *)
 (* JSON-RPC loop                                                            *)
 
 let reply id result =
@@ -318,7 +370,7 @@ let serve () =
         | _ -> ("", reply_error `Null invalid_request "invalid request: not an object")
       in
       send answer;
-      if meth <> "shutdown" then loop ()
+      if meth <> "shutdown" then (reclaim (); loop ())
   in
   loop ()
 
