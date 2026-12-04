@@ -120,6 +120,8 @@ class Pyrocq:
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             cwd=self.workspace,
+            # Own process group: a client can kill the server and its children with os.killpg.
+            start_new_session=True,
         )
         self._buf = b""
         self.generation = next(_generations)

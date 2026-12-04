@@ -56,6 +56,12 @@ def goal_types(client, state):
     return None if g is None else [x.ty for x in g.goals]
 
 
+def test_server_has_own_process_group(connected_client):
+    pid = connected_client.process.pid
+    assert os.getpgid(pid) == pid
+    assert os.getpgid(pid) != os.getpgrp()
+
+
 def test_root_state(rocq):
     root = rocq.get_root_state(str(BASIC))
     assert root.proof_finished
