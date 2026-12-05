@@ -29,7 +29,7 @@ Requirements:
 First, install `pyrocq-server`. The easiest way is to use the [opam](https://opam.ocaml.org/) package manager to manage ocaml and rocq dependencies.
 
 ```bash
-opam pin add pyrocq https://github.com/llm4rocq/pyrocq.git#0.1.0
+opam pin add pyrocq https://github.com/llm4rocq/pyrocq.git#0.1.1
 ```
 
 You can then install pyrocq directly from github.
