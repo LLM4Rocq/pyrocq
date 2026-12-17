@@ -1,8 +1,5 @@
 """
-Shared fixtures and utilities for Pyrocq tests.
-
-This module contains common fixtures and helper functions used across
-both unit tests and integration tests.
+Shared fixtures for Pyrocq tests.
 
 Pyrocq only talks to ``pyrocq-server`` over stdio: every client starts its
 own server subprocess.  The server used is ``$PYROCQ_SERVER`` if set, else
@@ -50,18 +47,6 @@ def pyrocq_server() -> str:
     if SERVER is None:
         pytest.skip("pyrocq-server not found: run `dune build` or set PYROCQ_SERVER")
     return SERVER
-
-
-@pytest.fixture(scope="session")
-def example_files():
-    """Paths to example files."""
-    return {"foo_v": "./examples/foo.v", "examples_dir": "./examples/"}
-
-
-@pytest.fixture(scope="function")
-def client(pyrocq_server):
-    """Create a (not yet connected) Pyrocq client for each test."""
-    return Pyrocq(server=pyrocq_server)
 
 
 @pytest.fixture(scope="function")

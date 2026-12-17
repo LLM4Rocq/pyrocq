@@ -29,7 +29,7 @@ Requirements:
 First, install `pyrocq-server`. The easiest way is to use the [opam](https://opam.ocaml.org/) package manager to manage ocaml and rocq dependencies.
 
 ```bash
-opam pin add pyrocq https://github.com/llm4rocq/pyrocq.git#0.1.1
+opam pin add pyrocq https://github.com/llm4rocq/pyrocq.git#0.2.0
 ```
 
 You can then install pyrocq directly from github.
@@ -91,20 +91,30 @@ uv run python examples/foo.py
 - **`set_workspace(dir)`**: Use the load path of *dir*'s `_RocqProject`/`_CoqProject` (read again on every call); returns the warnings reading it gave (e.g. unknown arguments)
 - **`get_root_state(file)`**: Get initial document state
 - **`complete_goals(state)`**: Get all goals (focused, unfocused, shelved, given up)
-- **`state_hash(state)`**: Get state hash
-- **`toc(file)`**: Get table of contents
-- **`get_state_at_pos(file, line, char)`**: Get proof state at position
+- **`toc(file)`**: The declarations of a file, in order (name, keyword, range; constructors and fields as `children` of their inductive). Modules and sections are not listed, so a name declared in two modules appears twice
+- **`get_state_at_pos(file, line, char, skip_proofs=False, timeout=None)`**: Get proof state at position
+- **`check(file, max_errors=None, timeout=None)`**: Check a file up to its end, or up to its `max_errors`-th error; resumable (see Documents)
+- **`stale_libraries(state)`**: The libraries a state loaded whose file changed on disk since
+- **`assumptions(state, name)`**: What `Print Assumptions name` lists, structured (see below)
 - **`release(states)`**: Free proof states
 
 ### Documents
 
 The server checks a file's sentences lazily, in order, and keeps the state after each one. On every request it re-reads the file: after an edit, the sentences before the first changed character keep their states. It also tracks the compiled libraries (`.vo`, or `.vos`) each sentence loaded: when one of them changed on disk (e.g. a dependency was recompiled), the file is checked again from the first sentence that loaded it. Likewise, a `Require` that failed (library missing, or not loadable) is checked again once a library it needs (one it names, or a dependency of one) appears or its file changes. States already returned are never changed: a client holding one decides itself whether it is stale. One exception: Rocq reads the opaque proofs (`Qed`) of a library from its file when needed (e.g. by `Print`, `Print Assumptions`), so when a library was recompiled with different opaque proofs, and the server has since loaded the new file, commands on states that loaded the old file fail with `ROCQ_ERROR` ("... has changed on disk ...") instead of reading another file's proofs.
 
+`check(file, max_errors=None, timeout=None)` checks a file in order up to its end, or until its checked sentences hold `max_errors` errors, and returns its `diagnostics`, whether it reached the end (`complete`) and where it stopped (`checked_upto`). Running out of `timeout` is not an error there: the result says so (`interrupted`, whose `range` is the sentence being checked) and the next request carries on from `checked_upto`. With an edit-and-check loop, each round checks the file again only from the first change.
+
+States of a document carry `sentence`, the range of the sentence they come after, and the states of `start` and `get_state_at_pos` carry `checked`: how many sentences the request checked, how long that took, and the slowest ones.
+
+With `skip_proofs=True`, `start` and `get_state_at_pos` may skip the bodies of the proofs before their target, as `rocq c -vos` does: the proof of a theorem statement (`Lemma`, `Theorem`, ..., not universe polymorphic) that ends with `Qed` or `Admitted` is parsed, not run, and closed by `Admitted`, when its body holds only proof steps and queries. In a section, the lemma is the same until the section ends, when it takes the section variables its proof uses: a body that begins with `Proof using` runs that sentence and skips the rest, and the proofs skipped without it are checked when the section ends (at its `End`). The state has the same statements, with those lemmas admitted (`state.skipped_proofs` counts them; a state `run` from it carries the count), and errors in the skipped bodies are not in its `diagnostics`. Without `skip_proofs`, `start` and `get_state_at_pos` check the skipped proofs before their target again; `check` checks all of them; `toc`, which reads only the syntax, may leave them skipped.
+
+`stale_libraries(state)` lists the libraries the state loaded whose file changed on disk since (e.g. a dependency recompiled by `make` after the state was made): a client holding a state can tell whether a clean compile might disagree with it.
+
 The server keeps at most `PYROCQ_MAX_DOCUMENTS` documents (default 64), dropping the least recently used one to make room for a new one, and drops a document whose file no longer exists. A dropped document is checked again when next requested; the states it handed out stay valid until released. Compiled libraries are loaded once per process and shared by every document.
 
 ### Timeouts
 
-`start`, `run`, `get_state_at_pos` and `toc` take an optional `timeout` (seconds): a budget for the whole request inside the server (unbounded by default). When it runs out, the request raises `RocqError` with code `TIMEOUT` (-32004) and the server stays usable. A document sentence interrupted this way is not recorded: a later request checks it again. The client waits `timeout + 5` seconds before giving up on its own (`CLIENT_TIMEOUT`).
+`start`, `run`, `get_state_at_pos`, `toc`, `check` and `assumptions` take an optional `timeout` (seconds): a budget for the whole request inside the server (unbounded by default). When it runs out, the request raises `RocqError` with code `TIMEOUT` (-32004) and the server stays usable (`check` returns instead, see Documents). A document sentence interrupted this way is not recorded: a later request checks it again. The error's `data.range` is the sentence being checked. The client waits `timeout + 5` seconds before giving up on its own (`CLIENT_TIMEOUT`).
 
 A sentence may grow the server's heap by at most `PYROCQ_MEMORY_MB` (default 4096). One that goes over fails: in a document, like any other error (it shows in the `diagnostics` of later states and checking carries on after it); in `run`, the request raises `RocqError` with code `MEMORY_LIMIT` (-32007). The server stays usable.
 
@@ -134,6 +144,17 @@ States of a document (from `start`, `get_state_at_pos`, `get_root_state`) also c
 state = client.get_state_at_pos("./examples/foo.v", 10, 0)
 for d in state.diagnostics:
     print(f"{d.range.start.line}:{d.range.start.character}: {d.message}")
+```
+
+A `run` that fails with `ROCQ_ERROR` carries in `e.data.range` the part of the command Rocq blames (a range of the command's text), when that is not the whole sentence: e.g. the unknown name in `rewrite (foo x nonexistent).`. Otherwise `e.data` is `None`.
+
+### Assumptions
+
+`assumptions(state, name)` lists what `Print Assumptions name` prints on `state`: each assumption with its kernel name (its full path, whatever the state imports: a file's own `Axiom classic` is not `Stdlib.Logic.Classical_Prop.classic`), its kind, and the type of a variable or constant. Kinds: `variable` (a section variable), `axiom`, `parameter`, `context` (how the constant was declared), `admitted` (a lemma closed by `Admitted`, or a `Conjecture`), `primitive`, `symbol`, and the unsafe flags (`positivity`, `guard`, `type_in_type`, `uip`, ...: see `protocol.atd`). On a state from `skip_proofs`, the skipped lemmas are `admitted`: ask on a state without it.
+
+```python
+for a in client.assumptions(state, "my_theorem"):
+    print(a.name, a.kind, a.ty)
 ```
 
 ## Testing
@@ -172,7 +193,6 @@ To add a new method:
 
 **Subprocess Errors**
 - Ensure `pyrocq-server` command is available in PATH: `which pyrocq-server`
-- With `PYROCQ_DEBUG` set, the server reports on stderr what it does between requests (memory compaction)
 - Or set `PYROCQ_SERVER` to the path of the binary
 - Check that the `pyrocq-server` process can access your Rocq files
 

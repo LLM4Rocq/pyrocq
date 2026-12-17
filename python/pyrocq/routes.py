@@ -21,8 +21,10 @@ class Method(str, Enum):
     GOALS = "goals"
     GET_STATE_AT_POS = "get_state_at_pos"
     GET_ROOT_STATE = "get_root_state"
+    CHECK = "check"
     TOC = "toc"
-    STATE_HASH = "state_hash"
+    STALE_LIBRARIES = "stale_libraries"
+    ASSUMPTIONS = "assumptions"
     RELEASE = "release"
     SHUTDOWN = "shutdown"
 
@@ -48,8 +50,10 @@ ROUTES: dict[Method, Route[Any, Any]] = {
         Route(Method.GOALS, p.GoalsParams, p.GoalsResponse),
         Route(Method.GET_STATE_AT_POS, p.GetStateAtPosParams, p.GetStateAtPosResponse),
         Route(Method.GET_ROOT_STATE, p.GetRootStateParams, p.GetRootStateResponse),
+        Route(Method.CHECK, p.CheckParams, p.CheckResponse),
         Route(Method.TOC, p.TocParams, p.TocResponse),
-        Route(Method.STATE_HASH, p.StateHashParams, p.StateHashResponse),
+        Route(Method.STALE_LIBRARIES, p.StaleLibrariesParams, p.StaleLibrariesResponse),
+        Route(Method.ASSUMPTIONS, p.AssumptionsParams, p.AssumptionsResponse),
         Route(Method.RELEASE, p.ReleaseParams, p.ReleaseResponse),
         Route(Method.SHUTDOWN, p.ShutdownParams, p.ShutdownResponse),
     ]

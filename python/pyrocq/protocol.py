@@ -325,68 +325,33 @@ class Range:
 
 
 @dataclass
-class Name:
-    """Original type: name = { ... }
-    """
-
-    v: str
-    range: Range
-
-    @classmethod
-    def from_json(cls, x: Any) -> 'Name':
-        if isinstance(x, dict):
-            return cls(
-                v=_atd_read_string(x['v']) if 'v' in x else _atd_missing_json_field('Name', 'v'),
-                range=Range.from_json(x['range']) if 'range' in x else _atd_missing_json_field('Name', 'range'),
-            )
-        else:
-            _atd_bad_json('Name', x)
-
-    def to_json(self) -> Any:
-        res: Dict[str, Any] = {}
-        res['v'] = _atd_write_string(self.v)
-        res['range'] = (lambda x: x.to_json())(self.range)
-        return res
-
-    @classmethod
-    def from_json_string(cls, x: str) -> 'Name':
-        return cls.from_json(json.loads(x))
-
-    def to_json_string(self, **kw: Any) -> str:
-        return json.dumps(self.to_json(), **kw)
-
-
-@dataclass
 class TocElement:
     """Original type: toc_element = { ... }
     """
 
-    name: Name
-    range: Range
+    name: str
     detail: str
-    kind: int
-    children: Optional[List[TocElement]]
+    range: Range
+    children: List[TocElement] = field(default_factory=lambda: [])
 
     @classmethod
     def from_json(cls, x: Any) -> 'TocElement':
         if isinstance(x, dict):
             return cls(
-                name=Name.from_json(x['name']) if 'name' in x else _atd_missing_json_field('TocElement', 'name'),
-                range=Range.from_json(x['range']) if 'range' in x else _atd_missing_json_field('TocElement', 'range'),
+                name=_atd_read_string(x['name']) if 'name' in x else _atd_missing_json_field('TocElement', 'name'),
                 detail=_atd_read_string(x['detail']) if 'detail' in x else _atd_missing_json_field('TocElement', 'detail'),
-                kind=_atd_read_int(x['kind']) if 'kind' in x else _atd_missing_json_field('TocElement', 'kind'),
-                children=_atd_read_nullable(_atd_read_list(TocElement.from_json))(x['children']) if 'children' in x else _atd_missing_json_field('TocElement', 'children'),
+                range=Range.from_json(x['range']) if 'range' in x else _atd_missing_json_field('TocElement', 'range'),
+                children=_atd_read_list(TocElement.from_json)(x['children']) if 'children' in x else [],
             )
         else:
             _atd_bad_json('TocElement', x)
 
     def to_json(self) -> Any:
         res: Dict[str, Any] = {}
-        res['name'] = (lambda x: x.to_json())(self.name)
-        res['range'] = (lambda x: x.to_json())(self.range)
+        res['name'] = _atd_write_string(self.name)
         res['detail'] = _atd_write_string(self.detail)
-        res['kind'] = _atd_write_int(self.kind)
-        res['children'] = _atd_write_nullable(_atd_write_list((lambda x: x.to_json())))(self.children)
+        res['range'] = (lambda x: x.to_json())(self.range)
+        res['children'] = _atd_write_list((lambda x: x.to_json()))(self.children)
         return res
 
     @classmethod
@@ -424,14 +389,14 @@ class TocResponse:
     """Original type: toc_response
     """
 
-    value: List[Tuple[str, List[TocElement]]]
+    value: List[TocElement]
 
     @classmethod
     def from_json(cls, x: Any) -> 'TocResponse':
-        return cls(_atd_read_list((lambda x: (_atd_read_string(x[0]), _atd_read_list(TocElement.from_json)(x[1])) if isinstance(x, list) and len(x) == 2 else _atd_bad_json('array of length 2', x)))(x))
+        return cls(_atd_read_list(TocElement.from_json)(x))
 
     def to_json(self) -> Any:
-        return _atd_write_list((lambda x: [_atd_write_string(x[0]), _atd_write_list((lambda x: x.to_json()))(x[1])] if isinstance(x, tuple) and len(x) == 2 else _atd_bad_python('tuple of length 2', x)))(self.value)
+        return _atd_write_list((lambda x: x.to_json()))(self.value)
 
     @classmethod
     def from_json_string(cls, x: str) -> 'TocResponse':
@@ -475,50 +440,31 @@ class TocParams:
 
 
 @dataclass
-class StateHashResponse:
-    """Original type: state_hash_response
+class SlowSentence:
+    """Original type: slow_sentence = { ... }
     """
 
-    value: int
+    range: Range
+    seconds: float
 
     @classmethod
-    def from_json(cls, x: Any) -> 'StateHashResponse':
-        return cls(_atd_read_int(x))
-
-    def to_json(self) -> Any:
-        return _atd_write_int(self.value)
-
-    @classmethod
-    def from_json_string(cls, x: str) -> 'StateHashResponse':
-        return cls.from_json(json.loads(x))
-
-    def to_json_string(self, **kw: Any) -> str:
-        return json.dumps(self.to_json(), **kw)
-
-
-@dataclass
-class StateHashParams:
-    """Original type: state_hash_params = { ... }
-    """
-
-    st: int
-
-    @classmethod
-    def from_json(cls, x: Any) -> 'StateHashParams':
+    def from_json(cls, x: Any) -> 'SlowSentence':
         if isinstance(x, dict):
             return cls(
-                st=_atd_read_int(x['st']) if 'st' in x else _atd_missing_json_field('StateHashParams', 'st'),
+                range=Range.from_json(x['range']) if 'range' in x else _atd_missing_json_field('SlowSentence', 'range'),
+                seconds=_atd_read_float(x['seconds']) if 'seconds' in x else _atd_missing_json_field('SlowSentence', 'seconds'),
             )
         else:
-            _atd_bad_json('StateHashParams', x)
+            _atd_bad_json('SlowSentence', x)
 
     def to_json(self) -> Any:
         res: Dict[str, Any] = {}
-        res['st'] = _atd_write_int(self.st)
+        res['range'] = (lambda x: x.to_json())(self.range)
+        res['seconds'] = _atd_write_float(self.seconds)
         return res
 
     @classmethod
-    def from_json_string(cls, x: str) -> 'StateHashParams':
+    def from_json_string(cls, x: str) -> 'SlowSentence':
         return cls.from_json(json.loads(x))
 
     def to_json_string(self, **kw: Any) -> str:
@@ -558,6 +504,41 @@ class Diagnostic:
 
 
 @dataclass
+class Checked:
+    """Original type: checked = { ... }
+    """
+
+    sentences: int
+    seconds: float
+    slowest: List[SlowSentence]
+
+    @classmethod
+    def from_json(cls, x: Any) -> 'Checked':
+        if isinstance(x, dict):
+            return cls(
+                sentences=_atd_read_int(x['sentences']) if 'sentences' in x else _atd_missing_json_field('Checked', 'sentences'),
+                seconds=_atd_read_float(x['seconds']) if 'seconds' in x else _atd_missing_json_field('Checked', 'seconds'),
+                slowest=_atd_read_list(SlowSentence.from_json)(x['slowest']) if 'slowest' in x else _atd_missing_json_field('Checked', 'slowest'),
+            )
+        else:
+            _atd_bad_json('Checked', x)
+
+    def to_json(self) -> Any:
+        res: Dict[str, Any] = {}
+        res['sentences'] = _atd_write_int(self.sentences)
+        res['seconds'] = _atd_write_float(self.seconds)
+        res['slowest'] = _atd_write_list((lambda x: x.to_json()))(self.slowest)
+        return res
+
+    @classmethod
+    def from_json_string(cls, x: str) -> 'Checked':
+        return cls.from_json(json.loads(x))
+
+    def to_json_string(self, **kw: Any) -> str:
+        return json.dumps(self.to_json(), **kw)
+
+
+@dataclass
 class State:
     """Original type: state = { ... }
     """
@@ -567,6 +548,9 @@ class State:
     feedback: List[Tuple[int, str]] = field(default_factory=lambda: [])
     diagnostics: List[Diagnostic] = field(default_factory=lambda: [])
     generation: int = field(default_factory=lambda: 0)
+    sentence: Optional[Range] = None
+    checked: Optional[Checked] = None
+    skipped_proofs: int = field(default_factory=lambda: 0)
 
     @classmethod
     def from_json(cls, x: Any) -> 'State':
@@ -577,6 +561,9 @@ class State:
                 feedback=_atd_read_list((lambda x: (_atd_read_int(x[0]), _atd_read_string(x[1])) if isinstance(x, list) and len(x) == 2 else _atd_bad_json('array of length 2', x)))(x['feedback']) if 'feedback' in x else [],
                 diagnostics=_atd_read_list(Diagnostic.from_json)(x['diagnostics']) if 'diagnostics' in x else [],
                 generation=_atd_read_int(x['generation']) if 'generation' in x else 0,
+                sentence=Range.from_json(x['sentence']) if 'sentence' in x else None,
+                checked=Checked.from_json(x['checked']) if 'checked' in x else None,
+                skipped_proofs=_atd_read_int(x['skipped_proofs']) if 'skipped_proofs' in x else 0,
             )
         else:
             _atd_bad_json('State', x)
@@ -588,6 +575,11 @@ class State:
         res['feedback'] = _atd_write_list((lambda x: [_atd_write_int(x[0]), _atd_write_string(x[1])] if isinstance(x, tuple) and len(x) == 2 else _atd_bad_python('tuple of length 2', x)))(self.feedback)
         res['diagnostics'] = _atd_write_list((lambda x: x.to_json()))(self.diagnostics)
         res['generation'] = _atd_write_int(self.generation)
+        if self.sentence is not None:
+            res['sentence'] = (lambda x: x.to_json())(self.sentence)
+        if self.checked is not None:
+            res['checked'] = (lambda x: x.to_json())(self.checked)
+        res['skipped_proofs'] = _atd_write_int(self.skipped_proofs)
         return res
 
     @classmethod
@@ -628,6 +620,7 @@ class StartParams:
     file: str
     thm: str
     timeout: Optional[float] = None
+    skip_proofs: bool = field(default_factory=lambda: False)
 
     @classmethod
     def from_json(cls, x: Any) -> 'StartParams':
@@ -636,6 +629,7 @@ class StartParams:
                 file=_atd_read_string(x['file']) if 'file' in x else _atd_missing_json_field('StartParams', 'file'),
                 thm=_atd_read_string(x['thm']) if 'thm' in x else _atd_missing_json_field('StartParams', 'thm'),
                 timeout=_atd_read_float(x['timeout']) if 'timeout' in x else None,
+                skip_proofs=_atd_read_bool(x['skip_proofs']) if 'skip_proofs' in x else False,
             )
         else:
             _atd_bad_json('StartParams', x)
@@ -646,10 +640,94 @@ class StartParams:
         res['thm'] = _atd_write_string(self.thm)
         if self.timeout is not None:
             res['timeout'] = _atd_write_float(self.timeout)
+        res['skip_proofs'] = _atd_write_bool(self.skip_proofs)
         return res
 
     @classmethod
     def from_json_string(cls, x: str) -> 'StartParams':
+        return cls.from_json(json.loads(x))
+
+    def to_json_string(self, **kw: Any) -> str:
+        return json.dumps(self.to_json(), **kw)
+
+
+@dataclass
+class StaleLibrary:
+    """Original type: stale_library = { ... }
+    """
+
+    library: str
+    file: str
+
+    @classmethod
+    def from_json(cls, x: Any) -> 'StaleLibrary':
+        if isinstance(x, dict):
+            return cls(
+                library=_atd_read_string(x['library']) if 'library' in x else _atd_missing_json_field('StaleLibrary', 'library'),
+                file=_atd_read_string(x['file']) if 'file' in x else _atd_missing_json_field('StaleLibrary', 'file'),
+            )
+        else:
+            _atd_bad_json('StaleLibrary', x)
+
+    def to_json(self) -> Any:
+        res: Dict[str, Any] = {}
+        res['library'] = _atd_write_string(self.library)
+        res['file'] = _atd_write_string(self.file)
+        return res
+
+    @classmethod
+    def from_json_string(cls, x: str) -> 'StaleLibrary':
+        return cls.from_json(json.loads(x))
+
+    def to_json_string(self, **kw: Any) -> str:
+        return json.dumps(self.to_json(), **kw)
+
+
+@dataclass
+class StaleLibrariesResponse:
+    """Original type: stale_libraries_response
+    """
+
+    value: List[StaleLibrary]
+
+    @classmethod
+    def from_json(cls, x: Any) -> 'StaleLibrariesResponse':
+        return cls(_atd_read_list(StaleLibrary.from_json)(x))
+
+    def to_json(self) -> Any:
+        return _atd_write_list((lambda x: x.to_json()))(self.value)
+
+    @classmethod
+    def from_json_string(cls, x: str) -> 'StaleLibrariesResponse':
+        return cls.from_json(json.loads(x))
+
+    def to_json_string(self, **kw: Any) -> str:
+        return json.dumps(self.to_json(), **kw)
+
+
+@dataclass
+class StaleLibrariesParams:
+    """Original type: stale_libraries_params = { ... }
+    """
+
+    st: int
+
+    @classmethod
+    def from_json(cls, x: Any) -> 'StaleLibrariesParams':
+        if isinstance(x, dict):
+            return cls(
+                st=_atd_read_int(x['st']) if 'st' in x else _atd_missing_json_field('StaleLibrariesParams', 'st'),
+            )
+        else:
+            _atd_bad_json('StaleLibrariesParams', x)
+
+    def to_json(self) -> Any:
+        res: Dict[str, Any] = {}
+        res['st'] = _atd_write_int(self.st)
+        return res
+
+    @classmethod
+    def from_json_string(cls, x: str) -> 'StaleLibrariesParams':
         return cls.from_json(json.loads(x))
 
     def to_json_string(self, **kw: Any) -> str:
@@ -1125,6 +1203,7 @@ class GetStateAtPosParams:
     file: str
     position: Position
     timeout: Optional[float] = None
+    skip_proofs: bool = field(default_factory=lambda: False)
 
     @classmethod
     def from_json(cls, x: Any) -> 'GetStateAtPosParams':
@@ -1133,6 +1212,7 @@ class GetStateAtPosParams:
                 file=_atd_read_string(x['file']) if 'file' in x else _atd_missing_json_field('GetStateAtPosParams', 'file'),
                 position=Position.from_json(x['position']) if 'position' in x else _atd_missing_json_field('GetStateAtPosParams', 'position'),
                 timeout=_atd_read_float(x['timeout']) if 'timeout' in x else None,
+                skip_proofs=_atd_read_bool(x['skip_proofs']) if 'skip_proofs' in x else False,
             )
         else:
             _atd_bad_json('GetStateAtPosParams', x)
@@ -1143,6 +1223,7 @@ class GetStateAtPosParams:
         res['position'] = (lambda x: x.to_json())(self.position)
         if self.timeout is not None:
             res['timeout'] = _atd_write_float(self.timeout)
+        res['skip_proofs'] = _atd_write_bool(self.skip_proofs)
         return res
 
     @classmethod
@@ -1205,12 +1286,43 @@ class GetRootStateParams:
 
 
 @dataclass
+class ErrorData:
+    """Original type: error_data = { ... }
+    """
+
+    range: Optional[Range] = None
+
+    @classmethod
+    def from_json(cls, x: Any) -> 'ErrorData':
+        if isinstance(x, dict):
+            return cls(
+                range=Range.from_json(x['range']) if 'range' in x else None,
+            )
+        else:
+            _atd_bad_json('ErrorData', x)
+
+    def to_json(self) -> Any:
+        res: Dict[str, Any] = {}
+        if self.range is not None:
+            res['range'] = (lambda x: x.to_json())(self.range)
+        return res
+
+    @classmethod
+    def from_json_string(cls, x: str) -> 'ErrorData':
+        return cls.from_json(json.loads(x))
+
+    def to_json_string(self, **kw: Any) -> str:
+        return json.dumps(self.to_json(), **kw)
+
+
+@dataclass
 class Error:
     """Original type: error = { ... }
     """
 
     code: int
     message: str
+    data: Optional[ErrorData] = None
 
     @classmethod
     def from_json(cls, x: Any) -> 'Error':
@@ -1218,6 +1330,7 @@ class Error:
             return cls(
                 code=_atd_read_int(x['code']) if 'code' in x else _atd_missing_json_field('Error', 'code'),
                 message=_atd_read_string(x['message']) if 'message' in x else _atd_missing_json_field('Error', 'message'),
+                data=ErrorData.from_json(x['data']) if 'data' in x else None,
             )
         else:
             _atd_bad_json('Error', x)
@@ -1226,10 +1339,185 @@ class Error:
         res: Dict[str, Any] = {}
         res['code'] = _atd_write_int(self.code)
         res['message'] = _atd_write_string(self.message)
+        if self.data is not None:
+            res['data'] = (lambda x: x.to_json())(self.data)
         return res
 
     @classmethod
     def from_json_string(cls, x: str) -> 'Error':
+        return cls.from_json(json.loads(x))
+
+    def to_json_string(self, **kw: Any) -> str:
+        return json.dumps(self.to_json(), **kw)
+
+
+@dataclass
+class CheckResponse:
+    """Original type: check_response = { ... }
+    """
+
+    diagnostics: List[Diagnostic]
+    complete: bool
+    checked_upto: Position
+    checked: Checked
+    interrupted: Optional[ErrorData] = None
+
+    @classmethod
+    def from_json(cls, x: Any) -> 'CheckResponse':
+        if isinstance(x, dict):
+            return cls(
+                diagnostics=_atd_read_list(Diagnostic.from_json)(x['diagnostics']) if 'diagnostics' in x else _atd_missing_json_field('CheckResponse', 'diagnostics'),
+                complete=_atd_read_bool(x['complete']) if 'complete' in x else _atd_missing_json_field('CheckResponse', 'complete'),
+                checked_upto=Position.from_json(x['checked_upto']) if 'checked_upto' in x else _atd_missing_json_field('CheckResponse', 'checked_upto'),
+                checked=Checked.from_json(x['checked']) if 'checked' in x else _atd_missing_json_field('CheckResponse', 'checked'),
+                interrupted=ErrorData.from_json(x['interrupted']) if 'interrupted' in x else None,
+            )
+        else:
+            _atd_bad_json('CheckResponse', x)
+
+    def to_json(self) -> Any:
+        res: Dict[str, Any] = {}
+        res['diagnostics'] = _atd_write_list((lambda x: x.to_json()))(self.diagnostics)
+        res['complete'] = _atd_write_bool(self.complete)
+        res['checked_upto'] = (lambda x: x.to_json())(self.checked_upto)
+        res['checked'] = (lambda x: x.to_json())(self.checked)
+        if self.interrupted is not None:
+            res['interrupted'] = (lambda x: x.to_json())(self.interrupted)
+        return res
+
+    @classmethod
+    def from_json_string(cls, x: str) -> 'CheckResponse':
+        return cls.from_json(json.loads(x))
+
+    def to_json_string(self, **kw: Any) -> str:
+        return json.dumps(self.to_json(), **kw)
+
+
+@dataclass
+class CheckParams:
+    """Original type: check_params = { ... }
+    """
+
+    file: str
+    max_errors: Optional[int] = None
+    timeout: Optional[float] = None
+
+    @classmethod
+    def from_json(cls, x: Any) -> 'CheckParams':
+        if isinstance(x, dict):
+            return cls(
+                file=_atd_read_string(x['file']) if 'file' in x else _atd_missing_json_field('CheckParams', 'file'),
+                max_errors=_atd_read_int(x['max_errors']) if 'max_errors' in x else None,
+                timeout=_atd_read_float(x['timeout']) if 'timeout' in x else None,
+            )
+        else:
+            _atd_bad_json('CheckParams', x)
+
+    def to_json(self) -> Any:
+        res: Dict[str, Any] = {}
+        res['file'] = _atd_write_string(self.file)
+        if self.max_errors is not None:
+            res['max_errors'] = _atd_write_int(self.max_errors)
+        if self.timeout is not None:
+            res['timeout'] = _atd_write_float(self.timeout)
+        return res
+
+    @classmethod
+    def from_json_string(cls, x: str) -> 'CheckParams':
+        return cls.from_json(json.loads(x))
+
+    def to_json_string(self, **kw: Any) -> str:
+        return json.dumps(self.to_json(), **kw)
+
+
+@dataclass
+class Assumption:
+    """Original type: assumption = { ... }
+    """
+
+    name: str
+    kind: str
+    ty: Optional[str] = None
+
+    @classmethod
+    def from_json(cls, x: Any) -> 'Assumption':
+        if isinstance(x, dict):
+            return cls(
+                name=_atd_read_string(x['name']) if 'name' in x else _atd_missing_json_field('Assumption', 'name'),
+                kind=_atd_read_string(x['kind']) if 'kind' in x else _atd_missing_json_field('Assumption', 'kind'),
+                ty=_atd_read_string(x['ty']) if 'ty' in x else None,
+            )
+        else:
+            _atd_bad_json('Assumption', x)
+
+    def to_json(self) -> Any:
+        res: Dict[str, Any] = {}
+        res['name'] = _atd_write_string(self.name)
+        res['kind'] = _atd_write_string(self.kind)
+        if self.ty is not None:
+            res['ty'] = _atd_write_string(self.ty)
+        return res
+
+    @classmethod
+    def from_json_string(cls, x: str) -> 'Assumption':
+        return cls.from_json(json.loads(x))
+
+    def to_json_string(self, **kw: Any) -> str:
+        return json.dumps(self.to_json(), **kw)
+
+
+@dataclass
+class AssumptionsResponse:
+    """Original type: assumptions_response
+    """
+
+    value: List[Assumption]
+
+    @classmethod
+    def from_json(cls, x: Any) -> 'AssumptionsResponse':
+        return cls(_atd_read_list(Assumption.from_json)(x))
+
+    def to_json(self) -> Any:
+        return _atd_write_list((lambda x: x.to_json()))(self.value)
+
+    @classmethod
+    def from_json_string(cls, x: str) -> 'AssumptionsResponse':
+        return cls.from_json(json.loads(x))
+
+    def to_json_string(self, **kw: Any) -> str:
+        return json.dumps(self.to_json(), **kw)
+
+
+@dataclass
+class AssumptionsParams:
+    """Original type: assumptions_params = { ... }
+    """
+
+    st: int
+    name: str
+    timeout: Optional[float] = None
+
+    @classmethod
+    def from_json(cls, x: Any) -> 'AssumptionsParams':
+        if isinstance(x, dict):
+            return cls(
+                st=_atd_read_int(x['st']) if 'st' in x else _atd_missing_json_field('AssumptionsParams', 'st'),
+                name=_atd_read_string(x['name']) if 'name' in x else _atd_missing_json_field('AssumptionsParams', 'name'),
+                timeout=_atd_read_float(x['timeout']) if 'timeout' in x else None,
+            )
+        else:
+            _atd_bad_json('AssumptionsParams', x)
+
+    def to_json(self) -> Any:
+        res: Dict[str, Any] = {}
+        res['st'] = _atd_write_int(self.st)
+        res['name'] = _atd_write_string(self.name)
+        if self.timeout is not None:
+            res['timeout'] = _atd_write_float(self.timeout)
+        return res
+
+    @classmethod
+    def from_json_string(cls, x: str) -> 'AssumptionsParams':
         return cls.from_json(json.loads(x))
 
     def to_json_string(self, **kw: Any) -> str:

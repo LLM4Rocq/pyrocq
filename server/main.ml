@@ -9,7 +9,7 @@
 module P = Protocol_t
 module J = Protocol_j
 
-let version = "0.1.1"
+let version = "0.2.0"
 
 let proto_in, proto_out =
   let i = Unix.dup ~cloexec:true Unix.stdin
@@ -62,15 +62,10 @@ let request_waiting () =
   | r, _, _ -> r <> []
   | exception Unix.Unix_error _ -> false
 
-(* PYROCQ_DEBUG set: the server reports on stderr what it does between
-   requests (see [reclaim]). *)
-let debug = Sys.getenv_opt "PYROCQ_DEBUG" <> None
-let log m = if debug then prerr_endline ("pyrocq-server: " ^ m)
-
 (* ------------------------------------------------------------------------ *)
 (* Errors                                                                   *)
 
-exception Rpc_error of int * string
+exception Rpc_error of int * string * P.error_data option
 
 (* Codes kept from petanque where clients already rely on them. *)
 let rocq_error = -32003          (* Rocq rejected the command *)
@@ -83,7 +78,7 @@ let method_not_found = -32601
 let invalid_params = -32602
 let parse_error = -32700
 
-let fail code msg = raise (Rpc_error (code, msg))
+let fail ?data code msg = raise (Rpc_error (code, msg, data))
 
 (* ------------------------------------------------------------------------ *)
 (* States                                                                   *)
@@ -97,15 +92,17 @@ type entry = {
   finished : bool;
   feedback : (int * string) list;
   diagnostics : P.diagnostic list;
+  sentence : P.range option;      (* for a document state: the sentence before it *)
+  skipped_proofs : int;           (* see [Doc.skipped_proofs] *)
 }
 
 let states : (int, entry) Hashtbl.t = Hashtbl.create 1024
 let next_id = ref 0
 
-let register ?(feedback = []) ?(diagnostics = []) ~ws st =
+let register ?(feedback = []) ?(diagnostics = []) ?sentence ?(skipped_proofs = 0) ~ws st =
   incr next_id;
   Hashtbl.replace states !next_id
-    { st; ws; finished = Rocq.proof_finished st; feedback; diagnostics };
+    { st; ws; finished = Rocq.proof_finished st; feedback; diagnostics; sentence; skipped_proofs };
   !next_id
 
 let lookup id =
@@ -113,10 +110,10 @@ let lookup id =
   | Some e -> e
   | None -> fail unknown_state (Printf.sprintf "unknown state %d" id)
 
-let state id : P.state =
+let state ?checked id : P.state =
   let e = lookup id in
   { st = id; proof_finished = e.finished; feedback = e.feedback; diagnostics = e.diagnostics;
-    generation = 0 }
+    generation = 0; sentence = e.sentence; checked; skipped_proofs = e.skipped_proofs }
 
 (* ------------------------------------------------------------------------ *)
 (* Workspace and documents                                                  *)
@@ -153,6 +150,8 @@ let set_workspace dir =
   current := Some ws;
   ws
 
+(* None set: the working directory. When it cannot be set (an invalid
+   project file), every request that needs it fails. *)
 let current_workspace () =
   match !current with Some ws -> ws | None -> set_workspace origin
 
@@ -223,9 +222,9 @@ let doc path =
    that the client released is registered again (under a new id). *)
 let live = function Some id when Hashtbl.mem states id -> Some id | _ -> None
 
-let position d off : P.position =
-  let line, character = Doc.position d off in
-  { line; character }
+let pos (line, character) : P.position = { line; character }
+let position d off = pos (Doc.position d off)
+let interrupted_range = Stdlib.Option.map (fun (s, e) : P.range -> { start = pos s; end_ = pos e })
 
 let range d (bp, ep) : P.range = { start = position d bp; end_ = position d ep }
 
@@ -238,7 +237,10 @@ let sentence_state (d : Doc.t) (s : Doc.sentence) =
         (fun (bp, ep, message) : P.diagnostic -> { range = range d (bp, ep); message })
         (Doc.errors_upto d s)
     in
-    let id = register ~feedback:s.feedback ~diagnostics ~ws:d.Doc.ws s.after in
+    let id =
+      register ~feedback:s.feedback ~diagnostics ~sentence:(range d (s.bp, s.ep))
+        ~skipped_proofs:(Doc.skipped_proofs d s) ~ws:d.Doc.ws s.after
+    in
     s.id <- Some id;
     id
 
@@ -255,27 +257,74 @@ let root_state (d : Doc.t) =
 
 let feedback msgs = List.map (fun (l, pp) -> (Rocq.level_code l, Rocq.pp_to_string pp)) msgs
 
-(* The error of an interrupted request. *)
-let interrupted iexn = fail timeout (Rocq.error_message iexn)
+(* The error of an interrupted request; [range]: the sentence being checked. *)
+let interrupted ?range iexn =
+  fail ~data:{ range } timeout (Rocq.error_message iexn)
+
+(* The location an error of [text] gives itself, as a range of [text], when
+   it lies within [text] and is not the whole sentence [sentence] (its
+   final dot and the blanks before it aside). *)
+let error_range text ?sentence ((_, info) : Exninfo.iexn) =
+  let covers_sentence (l : Loc.t) =
+    match sentence with
+    | None -> false
+    | Some (s : Loc.t) ->
+      let ep = ref (min s.ep (String.length text)) in
+      while !ep > s.bp && String.contains " \n\t\r." text.[!ep - 1] do decr ep done;
+      l.bp <= s.bp && l.ep >= !ep
+  in
+  match Loc.get_loc info with
+  | Some l
+    when l.Loc.fname = Loc.ToplevelInput
+         && 0 <= l.bp && l.bp < l.ep && l.ep <= String.length text
+         && not (covers_sentence l) ->
+    let lines = Doc.line_starts text in
+    let pos off = pos (Doc.text_position text lines off) in
+    Some { P.start = pos l.bp; end_ = pos l.ep }
+  | _ -> None
 
 (* Parse and run every sentence of [text] from state [st]. The first error
    aborts the run. [budget] bounds the whole run. *)
 let run_text ?budget st text =
   let pa = Procq.Parsable.make (Gramlib.Stream.of_string text) in
+  let rocq_failure ?sentence iexn =
+    fail ~data:{ range = error_range text ?sentence iexn } rocq_error
+      (Rocq.error_message iexn)
+  in
   let rec loop st fb =
     match Rocq.parse st pa with
     | Rocq.End_of_input -> (st, List.rev fb)
-    | Rocq.Syntax_error (_, iexn) -> fail rocq_error (Rocq.error_message iexn)
-    | Rocq.Sentence (_, vc) ->
+    | Rocq.Syntax_error (_, iexn) -> rocq_failure iexn
+    | Rocq.Sentence (loc, vc) ->
       let r, msgs, _ = Rocq.exec ?budget st vc in
       let fb = List.rev_append (feedback msgs) fb in
       (match r with
        | Ok st' -> loop st' fb
        | Error iexn when Rocq.interrupted iexn -> interrupted iexn
        | Error iexn when Rocq.memory_exceeded iexn -> fail memory_limit (Rocq.error_message iexn)
-       | Error iexn -> fail rocq_error (Rocq.error_message iexn))
+       | Error iexn -> rocq_failure ~sentence:loc iexn)
   in
   loop st []
+
+(* What the request checked in document [d] (see [Doc.checked]). *)
+let checked d : P.checked =
+  let seen = Hashtbl.create 64 in
+  let l =
+    List.filter_map
+      (fun (bp, ep, secs) ->
+         match Hashtbl.find_opt seen (bp, ep) with
+         | Some t -> Hashtbl.replace seen (bp, ep) (t +. secs); None
+         | None -> Hashtbl.add seen (bp, ep) secs; Some (bp, ep))
+      (List.rev !Doc.checked)
+  in
+  let timed = List.map (fun k -> (k, Hashtbl.find seen k)) l in
+  let slowest =
+    List.stable_sort (fun (_, a) (_, b) -> compare b a) timed
+    |> List.filteri (fun i _ -> i < 3)
+    |> List.map (fun (k, seconds) : P.slow_sentence -> { range = range d k; seconds })
+  in
+  { sentences = List.length l; seconds = List.fold_left (fun a (_, t) -> a +. t) 0. timed;
+    slowest }
 
 (* ------------------------------------------------------------------------ *)
 (* Conversions to protocol types                                            *)
@@ -292,15 +341,9 @@ let goals st : P.goals_response =
          shelf = l g.shelf; given_up = l g.given_up })
     (Rocq.goals st)
 
-(* A hash of the goals of [st], as printed: 62 bits of their MD5. *)
-let state_hash st =
-  let d = Digest.string (J.string_of_goals_response (goals st)) in
-  Int64.to_int (String.get_int64_le d 0) land ((1 lsl 62) - 1)
-
 let rec toc_element d (e : Doc.toc_element) : P.toc_element =
-  { name = { v = e.name; range = range d e.name_range };
-    range = range d e.range; detail = e.detail; kind = e.kind;
-    children = (match e.children with [] -> None | l -> Some (List.map (toc_element d) l)) }
+  { name = e.name; detail = e.detail; range = range d e.range;
+    children = List.map (toc_element d) e.children }
 
 (* ------------------------------------------------------------------------ *)
 (* Methods                                                                  *)
@@ -325,31 +368,61 @@ let handlers : Methods.handlers =
     start =
       (fun p ->
          let d = doc p.file in
-         match Doc.find_theorem ?budget:(budget p.timeout) d p.thm with
+         match Doc.find_theorem ?budget:(budget p.timeout) ~skip:p.skip_proofs d p.thm with
          | None -> fail theorem_not_found (Printf.sprintf "Theorem not found: %s" p.thm)
-         | Some { error = Some (_, _, m); _ } -> fail rocq_error m
-         | Some s -> state (sentence_state d s));
+         | Some { error = Some (bp, ep, m); _ } ->
+           fail ~data:{ range = Some (range d (bp, ep)) } rocq_error m
+         | Some s ->
+           let id = sentence_state d s in
+           state ~checked:(checked d) id);
     run =
       (fun p ->
          let e = lookup p.st in
          Project.activate e.ws;
          let st, feedback = run_text ?budget:(budget p.timeout) e.st p.tac in
-         state (register ~feedback ~ws:e.ws st));
+         state (register ~feedback ~skipped_proofs:e.skipped_proofs ~ws:e.ws st));
     goals = (fun p -> goals (lookup p.st).st);
     get_state_at_pos =
       (fun p ->
          let d = doc p.file in
          let off = Doc.offset d ~line:p.position.line ~character:p.position.character in
-         let s = Doc.sentence_at ?budget:(budget p.timeout) d off in
-         state (match s with Some s -> sentence_state d s | None -> root_state d));
+         let s = Doc.sentence_at ?budget:(budget p.timeout) ~skip:p.skip_proofs d off in
+         let id = match s with Some s -> sentence_state d s | None -> root_state d in
+         state ~checked:(checked d) id);
     get_root_state = (fun p -> state (root_state (doc p.file)));
+    check =
+      (fun p ->
+         let d = doc p.file in
+         let finish ?interrupted () : P.check_response =
+           { diagnostics =
+               List.map
+                 (fun (bp, ep, message) : P.diagnostic -> { range = range d (bp, ep); message })
+                 (Doc.errors d);
+             complete = Doc.complete d;
+             checked_upto = position d (Doc.checked_upto d);
+             checked = checked d;
+             interrupted }
+         in
+         match Doc.check ?budget:(budget p.timeout) ?max_errors:p.max_errors d with
+         | () -> finish ()
+         | exception Doc.Interrupted (_, sentence) ->
+           finish ~interrupted:{ range = interrupted_range sentence } ());
     toc =
       (fun p ->
          let d = doc p.file in
+         List.map (toc_element d) (Doc.toc ?budget:(budget p.timeout) d));
+    stale_libraries =
+      (fun p ->
          List.map
-           (fun (name, elems) -> (name, List.map (toc_element d) elems))
-           (Doc.toc ?budget:(budget p.timeout) d));
-    state_hash = (fun p -> state_hash (lookup p.st).st);
+           (fun (library, file) : P.stale_library -> { library; file })
+           (Libraries.stale (lookup p.st).st));
+    assumptions =
+      (fun p ->
+         match Rocq.assumptions ?budget:(budget p.timeout) (lookup p.st).st p.name with
+         | Ok l -> List.map (fun (name, kind, ty) : P.assumption -> { name; kind; ty }) l
+         | Error iexn when Rocq.interrupted iexn -> interrupted iexn
+         | Error iexn when Rocq.memory_exceeded iexn -> fail memory_limit (Rocq.error_message iexn)
+         | Error iexn -> fail rocq_error (Rocq.error_message iexn));
     release =
       (fun p ->
          List.iter (Hashtbl.remove states) p.states;
@@ -359,10 +432,12 @@ let handlers : Methods.handlers =
 (* [params] is the JSON text of the request's params; the result is the
    JSON text of its result. *)
 let handle meth params =
+  Doc.reset_checked ();
   try Methods.dispatch handlers meth params with
   | Methods.Unknown_method m -> fail method_not_found ("unknown method: " ^ m)
   | Methods.Invalid_params m -> fail invalid_params m
-  | Doc.Interrupted iexn -> interrupted iexn
+  | Doc.Interrupted (iexn, sentence) ->
+    interrupted ?range:(interrupted_range sentence) iexn
 
 (* ------------------------------------------------------------------------ *)
 (* Reclaiming memory                                                        *)
@@ -384,11 +459,9 @@ let collected_heap = ref 0
 let reclaim () =
   let heap = (Gc.quick_stat ()).heap_words in
   if heap > max (2 * !collected_heap) (256 * 1024 * 1024 / (Sys.word_size / 8)) then
-    if request_waiting () then log "compaction postponed: a request is waiting"
-    else begin
+    if not (request_waiting ()) then begin
       Gc.compact ();
-      collected_heap := (Gc.quick_stat ()).heap_words;
-      log "compacted"
+      collected_heap := (Gc.quick_stat ()).heap_words
     end
 
 (* ------------------------------------------------------------------------ *)
@@ -397,9 +470,10 @@ let reclaim () =
 let reply id result =
   Printf.sprintf {|{"jsonrpc":"2.0","id":%s,"result":%s}|} (Yojson.Safe.to_string id) result
 
-let reply_error id code message =
+let reply_error ?data id code message =
+  let data = match data with Some { P.range = None } -> None | d -> d in
   Printf.sprintf {|{"jsonrpc":"2.0","id":%s,"error":%s}|} (Yojson.Safe.to_string id)
-    (J.string_of_error { code; message })
+    (J.string_of_error { code; message; data })
 
 let serve () =
   let rec loop () =
@@ -418,7 +492,7 @@ let serve () =
             let params = match field "params" with `Null -> "{}" | p -> Yojson.Safe.to_string p in
             ( meth,
               try reply id (handle meth params) with
-              | Rpc_error (c, m) -> reply_error id c m
+              | Rpc_error (c, m, data) -> reply_error ?data id c m
               | e -> reply_error id rocq_error (Rocq.error_message (Exninfo.capture e)) )
           | _ -> ("", reply_error id invalid_request "invalid request: method must be a string"))
         | _ -> ("", reply_error `Null invalid_request "invalid request: not an object")
@@ -429,23 +503,16 @@ let serve () =
   loop ()
 
 let () =
-  let ws = ref None in
   Arg.parse
-    [ ( "--workspace", Arg.String (fun d -> ws := Some d),
-        "DIR workspace (load path from its _RocqProject/_CoqProject)" );
-      ( "--version",
+    [ ( "--version",
         Arg.Unit
           (fun () ->
              send (Printf.sprintf "pyrocq-server %s (Rocq %s)" version Coq_config.version);
              exit 0),
         " print the versions of pyrocq-server and Rocq, and exit" ) ]
     (fun a -> raise (Arg.Bad ("unexpected argument " ^ a)))
-    "pyrocq-server [--workspace DIR]";
+    "pyrocq-server";
   List.iter
     (fun s -> Sys.set_signal s (Sys.Signal_handle (fun _ -> exit 0)))
     [ Sys.sigterm; Sys.sighup ];
-  (* A workspace that cannot be set fails every request that needs it. *)
-  (match !ws with
-   | Some d -> (try ignore (set_workspace d) with Rpc_error (_, m) -> prerr_endline m)
-   | None -> ());
   serve ()

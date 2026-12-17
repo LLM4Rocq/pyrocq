@@ -24,6 +24,7 @@ from pyrocq import (
     Pyrocq,
     RocqError,
     State,
+    pp_goal,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -66,6 +67,7 @@ def test_root_state(rocq):
     root = rocq.get_root_state(str(BASIC))
     assert root.proof_finished
     assert rocq.complete_goals(root) is None
+    assert rocq.goals(root) == []
 
 
 def test_start_and_goals(rocq):
@@ -75,6 +77,7 @@ def test_start_and_goals(rocq):
     assert [x.ty for x in g.goals] == ["a + 0 = a"]
     assert [(h.names, h.ty) for h in g.goals[0].hyps] == [(["a"], "nat")]
     assert g.stack == [] and g.shelf == [] and g.given_up == []
+    assert pp_goal(g.goals[0]) == "a : nat\n|-a + 0 = a"
 
 
 def test_run_feedback_and_finish(rocq):
@@ -163,25 +166,24 @@ def test_state_at_pos_is_stable(rocq):
 
 
 def test_toc(rocq):
-    toc = dict(rocq.toc(str(BASIC)))
-    assert set(toc) == {"A", "B", "a", "c", "f", "l1", "t2", "x +++ y"}
-    (l1,) = toc["l1"]
-    assert l1.detail == "Lemma"
+    # Each declaration once, in order; constructors under their inductive.
+    toc = rocq.toc(str(BASIC))
+    assert [(e.name, e.detail) for e in toc] == [
+        ("f", "Definition"),
+        ("a", "Variable"),
+        ("l1", "Lemma"),
+        ("t2", "Theorem"),
+        ("x +++ y", "Notation"),
+        ("c", "Inductive"),
+    ]
+    l1 = toc[2]
     assert (l1.range.start.line, l1.range.start.character) == (6, 0)
     assert (l1.range.end.line, l1.range.end.character) == (6, 21)
-    assert (l1.name.range.start.character, l1.name.range.end.character) == (6, 8)
-    (t2,) = toc["t2"]
-    assert t2.detail == "Theorem"
-    (a,) = toc["a"]
-    assert a.detail == "Variable"
-    (c,) = toc["c"]
-    assert c.detail == "Inductive"
-    assert [ch.name.v for ch in c.children] == ["A", "B"]
-    assert toc["A"] == toc["c"]
-    (ntn,) = toc["x +++ y"]
-    assert ntn.detail == "Notation"
-    (f,) = toc["f"]
-    assert f.detail == "Definition"
+    assert all(e.children == [] for e in toc[:-1])
+    assert [(ch.name, ch.detail, ch.children) for ch in toc[-1].children] == [
+        ("A", "Constructor", []),
+        ("B", "Constructor", []),
+    ]
 
 
 def test_edit_reuses_prefix(rocq, tmp_path):
@@ -432,6 +434,24 @@ def test_failed_require_is_retried_once_the_library_is_replaced(tmp_path):
 # -- Regressions found by running rocq-mcp on pyrocq -------------------------
 
 
+def test_toc_is_flat_in_file_order(rocq, tmp_path):
+    p = tmp_path / "flat.v"
+    p.write_text(
+        "Module M.\nInductive a := A1 with b := B1 : a -> b.\nEnd M.\n"
+        "Section S.\nVariable v : nat.\n"
+        "Fixpoint f (n : nat) := n with g (n : nat) := n.\nEnd S.\n"
+    )
+    assert [
+        (e.name, e.detail, [c.name for c in e.children]) for e in rocq.toc(str(p))
+    ] == [
+        ("a", "Inductive", ["A1"]),
+        ("b", "Inductive", ["B1"]),
+        ("v", "Variable", []),
+        ("f", "Fixpoint", []),
+        ("g", "Fixpoint", []),
+    ]
+
+
 def test_toc_lists_failed_declarations_and_fields(tmp_path):
     p = tmp_path / "rec.v"
     p.write_text(
@@ -440,18 +460,18 @@ def test_toc_lists_failed_declarations_and_fields(tmp_path):
         "Record R := mkR { fa : nat; fb : bool }.\n"
     )
     with Pyrocq(server=SERVER, workspace=str(tmp_path)) as client:
-        toc = dict(client.toc(str(p)))
-    # As pet: failed declarations are listed, and fields point to their record.
-    assert set(toc) == {"Foo", "foo_field", "bad_inst", "R", "fa", "fb"}
-    (r,) = toc["R"]
-    assert (r.detail, r.kind) == ("Record", 23)
-    assert [(c.name.v, c.detail, c.kind) for c in r.children] == [
-        ("fa", "Field", 8),
-        ("fb", "Field", 8),
+        toc = client.toc(str(p))
+    # As pet: failed declarations are listed, and fields under their record.
+    assert [(e.name, e.detail) for e in toc] == [
+        ("Foo", "Class"),
+        ("bad_inst", "Instance"),
+        ("R", "Record"),
     ]
-    assert toc["fa"] == toc["R"]
-    assert (toc["Foo"][0].detail, toc["Foo"][0].kind) == ("Class", 5)
-    assert (toc["bad_inst"][0].detail, toc["bad_inst"][0].kind) == ("Instance", 6)
+    assert [(c.name, c.detail) for c in toc[0].children] == [("foo_field", "Field")]
+    assert [(c.name, c.detail) for c in toc[2].children] == [
+        ("fa", "Field"),
+        ("fb", "Field"),
+    ]
 
 
 def test_feedback_matches_pet(rocq):
@@ -481,7 +501,16 @@ def test_dead_server_is_not_restarted_implicitly():
         client.goals(s)  # a state of the dead server
     assert e.value.code == UNKNOWN_STATE
     assert client.goals(client.start(str(BASIC), "l1"))
+    p = client.process
     client.close()
+    assert client.process is None and p.poll() is not None
+
+
+def test_missing_server_binary(tmp_path):
+    client = Pyrocq(server=str(tmp_path / "no-such-pyrocq-server"))
+    with pytest.raises(FileNotFoundError):
+        client.connect()
+    assert client.process is None
 
 
 def test_server_version():
@@ -601,10 +630,7 @@ def test_memory_limit(tmp_path, monkeypatch):
             assert d.range.start.line == 0
             assert "Memory limit exceeded" in d.message
             assert "PYROCQ_MEMORY_MB" in d.message
-        assert [name for name, _ in client.toc(str(p), timeout=60)] == [
-            "after",
-            "big",
-        ]
+        assert [e.name for e in client.toc(str(p), timeout=60)] == ["big", "after"]
         # In run, the request fails with its own code.
         root = client.get_root_state(str(p))
         with pytest.raises(RocqError) as e:
@@ -750,8 +776,8 @@ def test_project_file_rocq_rejects(tmp_path, project):
         assert e.value.code == INVALID_PARAMS
         assert "_CoqProject" in e.value.message
         assert client.start(str(BASIC), "l1")
-    # At startup (--workspace), the server stays up too: requests that
-    # need the workspace fail, others are answered.
+    # As the server's working directory (its default workspace), the same:
+    # requests that need it fail, others are answered.
     with Pyrocq(server=SERVER, workspace=str(tmp_path)) as client:
         for _ in range(2):
             with pytest.raises(RocqError) as e:
@@ -833,18 +859,6 @@ def test_proof_not_finished_inside_an_open_brace(rocq):
     assert rocq.run(s, "- exact I.").proof_finished
 
 
-def test_state_hash_is_wide(rocq):
-    s = rocq.start(str(BASIC), "l1")
-    same = rocq.run(rocq.get_root_state(str(BASIC)), "Lemma l1 (a : nat) : a + 0 = a.")
-    other = rocq.run(s, "rewrite Nat.add_0_r.")
-    h, h_same, h_other = (rocq.state_hash(x) for x in (s, same, other))
-    assert h == h_same
-    assert h != h_other
-    # 62 bits of MD5, not OCaml's 30-bit Hashtbl.hash.
-    assert all(0 <= x < 2**62 for x in (h, h_other))
-    assert max(h, h_other) >= 2**30
-
-
 @rocq_compiler
 def test_failed_require_is_retried_once_a_dependency_reappears(tmp_path):
     # Use requires Mid, which requires Dep: Dep.vo goes missing.
@@ -901,3 +915,396 @@ def test_library_name_outside_the_load_path(rocq, tmp_path):
         p.write_text("Definition k := 0.\n")
         s = rocq.get_state_at_pos(str(p), 1, 0)
         rocq.run(s, f"Check {expected}.")  # fails when not the full name
+
+
+# ---------------------------------------------------------------------------
+# Error data, sentences, checked statistics, stale libraries
+
+
+FACT = (
+    "Fixpoint fact n := match n with 0 => 1 | S m => n * fact m end.\n"
+    "Lemma big : fact 10 = 3628800.\n"
+    "Proof.\n"
+    "Admitted.\n"
+)
+
+
+def test_document_timeout_gives_the_sentence_being_checked(rocq, tmp_path):
+    p = tmp_path / "loop2.v"
+    p.write_text(LOOP)
+    with pytest.raises(RocqError) as e:
+        rocq.start(str(p), "later", timeout=0.5)
+    r = e.value.data.range
+    assert (r.start.line, r.end.line) == (4, 4)  # the looping tactic
+
+
+def test_run_error_range(rocq):
+    s = rocq.start(str(BASIC), "l1")
+    with pytest.raises(RocqError) as e:
+        rocq.run(s, "rewrite (Nat.add_comm 1 nonexistent).")
+    r = e.value.data.range
+    assert (r.start.line, r.start.character, r.end.character) == (0, 24, 35)
+
+
+@pytest.mark.parametrize("tac", ["intros x y z w.", "reflexivity."])
+def test_run_error_on_the_whole_sentence_has_no_range(rocq, tac):
+    s = rocq.start(str(BASIC), "l1")
+    with pytest.raises(RocqError) as e:
+        rocq.run(s, tac)
+    assert e.value.data is None or e.value.data.range is None
+
+
+def test_run_syntax_error_range(rocq):
+    s = rocq.start(str(BASIC), "l1")
+    with pytest.raises(RocqError) as e:
+        rocq.run(s, "intros n m; ; auto.")
+    assert e.value.data.range.start.character >= 11
+
+
+def test_document_states_give_their_sentence(rocq, tmp_path):
+    p = tmp_path / "fact2.v"
+    p.write_text(FACT)
+    s = rocq.start(str(p), "big")
+    assert (s.sentence.start.line, s.sentence.start.character) == (1, 0)
+    assert s.sentence.end.character == len("Lemma big : fact 10 = 3628800.")
+    at = rocq.get_state_at_pos(str(p), 0, 3)
+    assert at.sentence.start.line == 0
+    assert rocq.get_root_state(str(p)).sentence is None
+    assert rocq.run(s, "idtac.").sentence is None
+
+
+def test_document_requests_report_what_they_checked(rocq, tmp_path):
+    p = tmp_path / "checked.v"
+    p.write_text(LOOP.replace("let rec f n := f (S n) in f 0.", "exact I."))
+    first = rocq.start(str(p), "later")
+    assert first.checked.sentences >= 7
+    assert 0 < len(first.checked.slowest) <= 3
+    secs = [x.seconds for x in first.checked.slowest]
+    assert secs == sorted(secs, reverse=True)
+    again = rocq.start(str(p), "later")
+    assert again.checked.sentences == 0 and again.checked.slowest == []
+    assert rocq.get_state_at_pos(str(p), 7, 20).checked.sentences >= 1
+
+
+@rocq_compiler
+def test_stale_libraries(tmp_path):
+    ws, use, compile_dep = dep_workspace(tmp_path)
+    compile_dep(1)
+    with Pyrocq(server=SERVER, workspace=str(ws)) as client:
+        s = client.start(str(use), "t")
+        assert client.stale_libraries(s) == []
+        compile_dep(2)
+        stale = client.stale_libraries(s)
+        assert [x.library for x in stale] == ["W.Dep"]
+        assert stale[0].file == str(ws / "Dep.vo")
+        # A state of the rechecked document loaded the new file.
+        assert client.stale_libraries(client.start(str(use), "t")) == []
+
+
+def test_rocq_timeouts_inside_a_budget(rocq, tmp_path):
+    p = tmp_path / "fact3.v"
+    p.write_text(FACT)
+    s = rocq.start(str(p), "big")
+    # Rocq's own timeouts still fire inside a longer budget: Rocq errors.
+    for tac in (
+        "Timeout 1 Eval compute in fact 12.",
+        "timeout 1 (change (fact 10 = fact 10 + 0)).",
+    ):
+        t0 = time.monotonic()
+        with pytest.raises(RocqError) as e:
+            rocq.run(s, tac, timeout=20)
+        assert e.value.code == ROCQ_ERROR
+        assert time.monotonic() - t0 < 5
+    # A budget shorter than Rocq's timeout fires first.
+    with pytest.raises(RocqError) as e:
+        rocq.run(s, "Timeout 20 Eval compute in fact 12.", timeout=0.5)
+    assert e.value.code == TIMEOUT
+    assert rocq.run(s, "idtac.").st > 0
+
+
+TWO_ERRORS = (
+    "Lemma a : True. Proof. exact I. Qed.\n"
+    "Lemma b : 1 = 2. Proof. reflexivity. Qed.\n"
+    "Lemma c : True. Proof. exact I. Qed.\n"
+    "Lemma d : 2 = 3. Proof. reflexivity. Qed.\n"
+    "Lemma e : True. Proof. exact I. Qed.\n"
+)
+
+
+def test_check_stops_at_the_first_error_and_resumes_after_an_edit(rocq, tmp_path):
+    p = tmp_path / "two.v"
+    p.write_text(TWO_ERRORS)
+    r = rocq.check(str(p), max_errors=1)
+    assert [d.range.start.line for d in r.diagnostics] == [1]
+    assert not r.complete and r.interrupted is None
+    assert r.checked_upto.line == 1
+    # Nothing changed: nothing is checked again.
+    again = rocq.check(str(p), max_errors=1)
+    assert again.checked.sentences == 0
+    assert [d.range.start.line for d in again.diagnostics] == [1]
+    # Fix line 1: checking resumes there and stops at the next error.
+    p.write_text(TWO_ERRORS.replace("1 = 2", "2 = 2"))
+    r = rocq.check(str(p), max_errors=1)
+    assert [d.range.start.line for d in r.diagnostics] == [3]
+    assert r.checked.sentences < 12  # from line 1 on, not from the start
+    # Without a limit: to the end, every error.
+    r = rocq.check(str(p))
+    assert r.complete
+    # The failing tactic, then the Qed that cannot save the proof.
+    assert [d.range.start.line for d in r.diagnostics] == [3, 3]
+    assert "incomplete proof" in r.diagnostics[1].message
+    assert r.checked_upto.line == 4
+
+
+def test_check_out_of_time_is_not_an_error(rocq, tmp_path):
+    p = tmp_path / "loop3.v"
+    p.write_text(LOOP)
+    r = rocq.check(str(p), timeout=0.5)
+    assert not r.complete
+    assert r.interrupted.range.start.line == 4
+    assert r.checked_upto.line == 3  # what was checked before the loop is kept
+    p.write_text(LOOP.replace("let rec f n := f (S n) in f 0.", "exact I."))
+    r = rocq.check(str(p), timeout=5)
+    assert r.complete and r.diagnostics == [] and r.interrupted is None
+
+
+SKIP = (
+    "Fixpoint fact n := match n with 0 => 1 | S m => n * fact m end.\n"
+    "Lemma slow : fact 10 = 3628800.\n"
+    "Proof. exact_no_check (eq_refl (fact 10)). Qed.\n"
+    "Lemma bad : 1 = 2.\n"
+    "Proof. reflexivity. Qed.\n"
+    "Lemma two : nat.\n"
+    "Proof. exact 2. Defined.\n"
+    "Lemma inside (n : nat) : n + 0 = n.\n"
+    "Proof.\n"
+    "  induction n.\n"
+    "  - reflexivity.\n"
+    "  - simpl. rewrite IHn. reflexivity.\n"
+    "Qed.\n"
+    "Lemma target : two = 2.\n"
+    "Proof.\n"
+    "Admitted.\n"
+)
+
+
+def test_skip_proofs_skips_qed_bodies_before_the_target(rocq, tmp_path):
+    p = tmp_path / "skip.v"
+    p.write_text(SKIP)
+    st = rocq.start(str(p), "target", timeout=2, skip_proofs=True)
+    # slow, bad and inside skipped; two (Defined) checked: it computes.
+    assert st.skipped_proofs == 3
+    assert st.diagnostics == []
+    assert rocq.run(st, "reflexivity.").proof_finished
+    # A state run from it carries the count.
+    assert rocq.run(st, "idtac.").skipped_proofs == 3
+    # Without skip_proofs, the skipped proofs are checked: the slow Qed runs
+    # out of time.
+    with pytest.raises(RocqError) as e:
+        rocq.start(str(p), "target", timeout=1)
+    assert e.value.code == TIMEOUT
+
+
+def test_skip_proofs_checks_the_proof_holding_the_target(rocq, tmp_path):
+    p = tmp_path / "skip2.v"
+    p.write_text(SKIP.replace("exact_no_check (eq_refl (fact 10))", "admit"))
+    rocq.start(str(p), "target", skip_proofs=True)
+    # Inside "inside", skipped by the start above: checked now.
+    st = rocq.get_state_at_pos(str(p), 9, 5, skip_proofs=True)  # induction n.
+    goals = rocq.goals(st)
+    assert len(goals) == 2 and "0 + 0 = 0" in goals[0].ty
+    assert st.skipped_proofs == 2
+    # Only that proof is checked again ("Proof.", "induction n." and the
+    # bullet after it), not what follows the proofs skipped before it.
+    assert st.checked.sentences == 3
+    # Without skip_proofs, everything before is checked.
+    st = rocq.get_state_at_pos(str(p), 9, 5)
+    assert st.skipped_proofs == 0
+    assert [d.range.start.line for d in st.diagnostics] == [2, 4, 4]
+
+
+def test_check_checks_skipped_proofs(rocq, tmp_path):
+    p = tmp_path / "skip3.v"
+    p.write_text(SKIP.replace("exact_no_check (eq_refl (fact 10))", "admit"))
+    assert rocq.start(str(p), "target", skip_proofs=True).diagnostics == []
+    r = rocq.check(str(p), max_errors=1)
+    assert [d.range.start.line for d in r.diagnostics] == [2]  # admit: Qed fails
+
+
+SECTION = (
+    "Section S.\n"
+    "Variable n : nat.\n"
+    "Lemma a : True. Proof. exact I. Qed.\n"
+    "Lemma b : n = n. Proof using n. reflexivity. Qed.\n"
+    "Lemma c : True. Proof using n. exact I. Qed.\n"
+    "End S.\n"
+    "Lemma d : True.\n"
+    "Proof. Ltac solve_it := exact I. solve_it. Qed.\n"
+    "Lemma target : True.\n"
+    "Proof.\n"
+    "Admitted.\n"
+)
+
+
+def test_skip_proofs_keeps_the_statements(rocq, tmp_path):
+    p = tmp_path / "section.v"
+    p.write_text(SECTION)
+    st = rocq.start(str(p), "target", skip_proofs=True)
+    # a: skipped, but checked again at End S (no Proof using). d: its body
+    # defines a tactic: checked.
+    assert st.skipped_proofs == 2
+    # c takes n (from Proof using), a does not.
+    fb = rocq.run(st, "Check c. Check a.").feedback
+    assert [m.split(": ")[-1] for _, m in fb] == ["nat -> True", "True"]
+    assert rocq.run(st, "solve_it.").proof_finished
+
+
+IN_SECTION = (
+    "Section S.\n"
+    "Variable n : nat.\n"
+    "Lemma a : n = n. Proof. reflexivity. Qed.\n"
+    "Lemma uses_n : True. Proof. pose proof n. exact I. Qed.\n"
+    "Lemma target : True.\n"
+    "Proof.\n"
+    "Admitted.\n"
+    "End S.\n"
+    "Lemma after : forall n : nat, True.\n"
+    "Proof.\n"
+    "Admitted.\n"
+)
+
+
+def test_skip_proofs_in_a_section(rocq, tmp_path):
+    p = tmp_path / "in_section.v"
+    p.write_text(IN_SECTION)
+    # Inside the section, the lemmas are the same: skipped.
+    assert rocq.start(str(p), "target", skip_proofs=True).skipped_proofs == 2
+    # After it, uses_n takes the n its proof uses: checked again at End S.
+    st = rocq.start(str(p), "after", skip_proofs=True)
+    assert st.skipped_proofs == 0
+    assert rocq.run(st, "exact uses_n.").proof_finished
+
+
+def test_skip_proofs_at_the_end_of_a_skipped_proof(rocq, tmp_path):
+    p = tmp_path / "after_qed.v"
+    p.write_text(
+        "Lemma a : True.\nProof. exact I. Qed.\n\nLemma b : True.\nProof. exact I. Qed.\n"
+    )
+    # Right after a skipped Qed, on the blank line after it, after the last
+    # one: the state after that Qed (run as Admitted).
+    for line, char, qed_line, skipped in [(1, 20, 1, 1), (2, 0, 1, 1), (5, 0, 4, 2)]:
+        st = rocq.get_state_at_pos(str(p), line, char, timeout=5, skip_proofs=True)
+        assert (st.sentence.start.line, st.skipped_proofs) == (qed_line, skipped)
+
+
+def test_skip_proofs_after_an_edit_in_a_skipped_body(rocq, tmp_path):
+    p = tmp_path / "edit.v"
+    p.write_text(SKIP)
+    assert rocq.start(str(p), "target", skip_proofs=True).skipped_proofs == 3
+    # The edited proof is skipped again, from its statement.
+    p.write_text(SKIP.replace("rewrite IHn", "rewrite -> IHn"))
+    st = rocq.start(str(p), "target", skip_proofs=True)
+    assert st.diagnostics == [] and st.skipped_proofs == 3
+
+
+def test_skip_proofs_fail_qed_does_not_end_the_proof(rocq, tmp_path):
+    p = tmp_path / "fail_qed.v"
+    p.write_text(
+        "Lemma x : 1 = 1.\nProof.\nFail Qed.\nreflexivity.\nQed.\n"
+        "Lemma target : True.\nProof.\nAdmitted.\n"
+    )
+    st = rocq.start(str(p), "target", skip_proofs=True)
+    assert st.diagnostics == [] and st.skipped_proofs == 1
+
+
+def test_skip_proofs_a_failing_proof_term_does_not_end_the_proof(rocq, tmp_path):
+    # A misspelt Proof using parses as Proof term: when it fails, the proof
+    # goes on after it, as in a real check.
+    p = tmp_path / "proof_term.v"
+    p.write_text(
+        "Lemma a : True.\nProof usng.\nexact I.\nQed.\n"
+        "Lemma target : True.\nProof.\nAdmitted.\n"
+    )
+    st = rocq.start(str(p), "target", skip_proofs=True)
+    assert [d.range.start.line for d in st.diagnostics] == [1]
+
+
+@pytest.mark.parametrize(
+    "poly", ["Polymorphic Lemma", "Set Universe Polymorphism.\nLemma"]
+)
+def test_skip_proofs_checks_universe_polymorphic_proofs(rocq, tmp_path, poly):
+    # The lemma takes the universe constraints of its proof.
+    p = tmp_path / "poly.v"
+    p.write_text(
+        f"{poly} foo : Type -> Type.\nProof. intro X. exact X. Qed.\n"
+        "Lemma target : True.\nProof.\nAdmitted.\n"
+    )
+    assert rocq.start(str(p), "target", skip_proofs=True).skipped_proofs == 0
+
+
+def test_skip_proofs_runs_proof_using_in_a_section(rocq, tmp_path):
+    p = tmp_path / "using.v"
+    p.write_text(
+        "Section S.\n"
+        "Variable n : nat.\n"
+        "Lemma b : n = n.\n"
+        "Proof using n. reflexivity. Qed.\n"
+        "Check b.\n"
+        "Check n.\n"
+        "End S.\n"
+        "Lemma target : forall n : nat, n = n.\n"
+        "Proof.\n"
+        "Admitted.\n"
+    )
+    assert rocq.get_state_at_pos(str(p), 4, 0, skip_proofs=True).skipped_proofs == 1
+    # b's body is not checked again at End S: only End S and target are.
+    st = rocq.start(str(p), "target", skip_proofs=True)
+    assert st.checked.sentences == 2 and st.skipped_proofs == 1
+    assert rocq.run(st, "exact b.").proof_finished
+
+
+ASSUMPTIONS = (
+    "From Stdlib Require Import Classical.\n"
+    "Axiom classic : False.\n"
+    "Parameter p : nat.\n"
+    "Lemma adm : p = p.\n"
+    "Admitted.\n"
+    "Lemma uses_all : False /\\ p = p.\n"
+    "Proof. split. exact classic. exact adm. Qed.\n"
+    "Lemma em (P : Prop) : P \\/ ~ P.\n"
+    "Proof. exact (Classical_Prop.classic P). Qed.\n"
+    "Lemma closed : 1 = 1.\n"
+    "Proof. reflexivity. Qed.\n"
+    "Unset Guard Checking.\n"
+    "Fixpoint loop (n : nat) : False := loop n.\n"
+    "Set Guard Checking.\n"
+    "Section S.\n"
+    "Variable n : nat.\n"
+    "Definition twice := n + n.\n"
+)
+
+
+def test_assumptions(rocq, tmp_path):
+    p = tmp_path / "assum.v"
+    p.write_text(ASSUMPTIONS)
+    s = rocq.get_state_at_pos(str(p), 16, 0)  # in the section, after twice
+
+    def assumptions(name):
+        return sorted((a.name, a.kind, a.ty) for a in rocq.assumptions(s, name))
+
+    # Kernel names: this file's classic is not Stdlib's.
+    assert assumptions("uses_all") == [
+        ("assum.adm", "admitted", "p = p"),
+        ("assum.classic", "axiom", "False"),
+        ("assum.p", "parameter", "nat"),
+    ]
+    assert assumptions("em") == [
+        ("Stdlib.Logic.Classical_Prop.classic", "axiom", "forall P : Prop, P \\/ ~ P")
+    ]
+    assert assumptions("closed") == []
+    assert assumptions("loop") == [("assum.loop", "guard", None)]
+    assert assumptions("twice") == [("n", "variable", "nat")]
+    with pytest.raises(RocqError) as e:
+        rocq.assumptions(s, "nope")
+    assert e.value.code == ROCQ_ERROR
+    assert "nope" in e.value.message
