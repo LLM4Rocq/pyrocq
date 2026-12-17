@@ -6,7 +6,6 @@
    - [of_parser name f]: a grammar entry running [f kw strm] (which never fails)
    - [lstream_next kw strm]: the next token, None at the end of the stream
    - [peeked_loc strm]: the location of the token just peeked (not consumed)
-   - [timeout secs f]: [Some (f ())], or None when [secs] elapsed
    - [named_hyps sigma env]: the hypotheses of [env], compacted as Rocq
      displays them: (names, body, type), most recent first
    - [abbreviation_name e]: the name an abbreviation ("Notation f := ...")
@@ -15,7 +14,15 @@
    - [synterp_ref ~name v]: a reference in the summary of the syntactic
      stage (saved with every state), initially [v]: its getter and setter
    - [silenced_warnings]: warnings coq-lsp's petanque never reported, turned
-     off in every document so clients see the same feedback across versions *)
+     off in every document so clients see the same feedback across versions
+   - [assumptions access st gr]: what Print Assumptions [gr] collects (the
+     map Printer.pr_assumptionset prints)
+   - [constant_kind env kn]: how the constant [kn] was declared (Not_found
+     when not recorded)
+   - [more_assumptions env o t]: for an object [o] of that map (of type [t])
+     of a kind not every version has, its kind, reference and type (when
+     printed); None for others, and for those Print Assumptions does not
+     print by default *)
 
 let major, minor =
   try Scanf.sscanf Coq_config.version "%d.%d" (fun a b -> (a, b))
@@ -52,17 +59,6 @@ let peeked_loc strm = Gramlib.LStream.get_relative_loc 0 strm
   else
     print_string {|
 let peeked_loc strm = Gramlib.LStream.get_loc (Gramlib.LStream.count strm) strm
-|};
-
-  (* Control.timeout returns a result instead of an option. *)
-  if since (9, 2) then
-    print_string
-      {|
-let timeout secs f =
-  match Control.timeout secs f () with Ok v -> Some v | Error _ -> None
-|}
-  else print_string {|
-let timeout secs f = Control.timeout secs f ()
 |};
 
   (* Compacted hypotheses moved from Termops/Context to Ppconstr. *)
@@ -142,4 +138,62 @@ let silenced_warnings = [ "missing-proof-command" ]
 |}
   else print_string {|
 let silenced_warnings = []
+|};
+
+  (* Print Assumptions takes several references (9.2), and also reports the
+     theory's unsafe flags (9.3). *)
+  if since (9, 3) then
+    print_string {|
+let assumptions access st gr = snd (Assumptions.assumptions access st [ gr ])
+|}
+  else if since (9, 2) then
+    print_string {|
+let assumptions access st gr = Assumptions.assumptions access st [ gr ]
+|}
+  else
+    print_string
+      {|
+let assumptions access st gr =
+  let c, _ = UnivGen.fresh_global_instance (Global.env ()) gr in
+  Assumptions.assumptions access st gr c
+|};
+
+  (* The kinds of constants take an environment (9.3), and moved to Decls
+     (Rocq master). *)
+  if since (9, 4) then print_string {|
+let constant_kind env kn = Decls.constant_kind env kn
+|}
+  else if since (9, 3) then print_string {|
+let constant_kind env kn = Dumpglob.constant_kind env kn
+|}
+  else print_string {|
+let constant_kind _ kn = Dumpglob.constant_kind kn
+|};
+
+  (* Unsafe flags added by 9.3 and Rocq master. *)
+  if since (9, 4) then
+    print_string
+      {|
+let more_assumptions env (o : Printer.context_object) t =
+  match o with
+  | Axiom (IndicesNotMattering m, _) when Environ.indices_matter env ->
+    Some ("indices_not_mattering", Names.GlobRef.IndRef (m, 0), None)
+  | Axiom (UncheckedEliminations gr, _) -> Some ("unchecked_eliminations", gr, None)
+  | Axiom (ImpredicativeSet gr, _) when Environ.is_impredicative_set env ->
+    Some ("impredicative_set", gr, None)
+  | Axiom (UncheckedOpaque kn, _) -> Some ("unchecked_opaque", Names.GlobRef.ConstRef kn, None)
+  | UnreachableOpaque kn -> Some ("unreachable_opaque", Names.GlobRef.ConstRef kn, Some t)
+  | _ -> None
+|}
+  else if since (9, 3) then
+    print_string
+      {|
+let more_assumptions env (o : Printer.context_object) _ =
+  match o with
+  | Axiom (IndicesNotMattering m, _) when Environ.indices_matter env ->
+    Some ("indices_not_mattering", Names.GlobRef.IndRef (m, 0), None)
+  | _ -> None
+|}
+  else print_string {|
+let more_assumptions _ (_ : Printer.context_object) _ = None
 |}

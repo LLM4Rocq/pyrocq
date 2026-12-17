@@ -3,7 +3,6 @@ and shared by every document, and the documents it keeps are bounded."""
 
 import json
 import os
-import select
 import subprocess
 import time
 
@@ -127,16 +126,18 @@ def test_one_off_files_do_not_accumulate(tmp_path):
 
 def test_compaction_waits_for_a_pending_request(tmp_path):
     # Collecting the heap after an answer is postponed while the client's
-    # next request is already waiting, and done once nothing waits.
-    env = dict(os.environ, PYROCQ_DEBUG="1", PYROCQ_MEMORY_MB="300")
+    # next request is already waiting (that request is still answered), and
+    # done once nothing waits: the memory is given back.
+    psutil = pytest.importorskip("psutil")
+    env = dict(os.environ, PYROCQ_MEMORY_MB="300")
     p = subprocess.Popen(
         [SERVER],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
         env=env,
         cwd=tmp_path,
     )
+    rss = lambda: psutil.Process(p.pid).memory_info().rss / 2**20
 
     def send(*requests):
         p.stdin.write(b"".join(json.dumps(r).encode() + b"\n" for r in requests))
@@ -147,15 +148,6 @@ def test_compaction_waits_for_a_pending_request(tmp_path):
 
     def answer():
         return json.loads(p.stdout.readline())
-
-    def log_line(deadline):
-        while time.monotonic() < deadline:
-            ready, _, _ = select.select([p.stderr], [], [], 1)
-            if ready:
-                line = p.stderr.readline().decode()
-                if line.startswith("pyrocq-server: "):
-                    return line.strip()
-        pytest.fail("no log line")
 
     f = tmp_path / "f.v"
     f.write_text("")
@@ -169,12 +161,14 @@ def test_compaction_waits_for_a_pending_request(tmp_path):
             request(3, "goals", {"st": root}),
         )
         assert answer()["error"]["code"] == MEMORY_LIMIT
+        peak = rss()
         assert answer() == {"jsonrpc": "2.0", "id": 3, "result": None}
         deadline = time.monotonic() + 60
-        assert "postponed" in log_line(deadline)
-        assert "compacted" in log_line(deadline)
+        while rss() > peak - 100:
+            assert time.monotonic() < deadline, "the heap was not compacted"
+            time.sleep(0.2)
     finally:
         p.kill()
         p.wait()
-        for s in (p.stdin, p.stdout, p.stderr):
+        for s in (p.stdin, p.stdout):
             s.close()

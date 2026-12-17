@@ -238,3 +238,16 @@ let unloaded_named (vc : V.vernac_control) loaded =
          | Error _ -> Some (Missing (root, qid)))
       qids
   | _ -> []
+
+(* ------------------------------------------------------------------------ *)
+(* Stale libraries of a state                                               *)
+
+(* The libraries the state [st] loaded whose file changed on disk since (a
+   stat per library): their names and files. *)
+let stale (st : Vernacstate.t) =
+  Vernacstate.Synterp.unfreeze st.synterp;
+  Dirpath_map.fold
+    (fun dp o acc ->
+       if stamp o.file <> o.stamp then (Names.DirPath.to_string dp, o.file) :: acc else acc)
+    (loaded_from ()) []
+  |> List.rev

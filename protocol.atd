@@ -20,6 +20,7 @@
 type error = {
   code: int;
   message: string;
+  ?data: error_data option;
 }
 
 (* ------------------------------------------------------------------------ *)
@@ -33,6 +34,30 @@ type position = {
 type range = {
   start: position;
   end <ocaml name="end_">: position;
+}
+
+(* What an error adds to its message. *)
+type error_data = {
+  (* run: where Rocq locates the error in [tac] (a syntax error, the
+     failing term or tactic), when it does and that is not the whole
+     sentence; start: the range of the error of the statement of [thm],
+     when it fails; start, get_state_at_pos, toc: the sentence being
+     checked when the budget ran out. *)
+  ?range: range option;
+}
+
+(* The sentences a request checked in a document (those it did not find
+   already checked): how many, the time they took (seconds), and the
+   slowest of them (at most 3, slowest first). *)
+type checked = {
+  sentences: int;
+  seconds: float;
+  slowest: slow_sentence list;
+}
+
+type slow_sentence = {
+  range: range;
+  seconds: float;
 }
 
 (* An error of a sentence of a document: its range (the location Rocq
@@ -59,6 +84,16 @@ type state = {
      document carried on after each of them). Empty for the states of run. *)
   ~diagnostics: diagnostic list;
   ~generation <python default="0">: int;
+  (* For a state of a document: the sentence it is the state after (none
+     for the state before the first sentence). *)
+  ?sentence: range option;
+  (* For a state of start or get_state_at_pos: the sentences that request
+     checked. *)
+  ?checked: checked option;
+  (* The number of proofs before the state whose bodies were skipped
+     (see skip_proofs): their lemmas are admitted in it. For a state of
+     run, that of the state it ran from. *)
+  ~skipped_proofs <python default="0">: int;
 }
 
 type goal_hyp = {
@@ -79,17 +114,24 @@ type goals = {
   given_up: goal list;
 }
 
-type name = {
-  v: string;
+(* A declaration of a document: the name it declares, its keyword
+   ("Theorem", "Definition", "Inductive", ..., "Constructor", "Field"), the
+   range of its sentence (of its name, for a Variable, Axiom, ..., a
+   constructor or a field), and the constructors or fields of an inductive. *)
+type toc_element = {
+  name: string;
+  detail: string;
   range: range;
+  ~children: toc_element list;
 }
 
-type toc_element = {
-  name: name;
-  range: range;
-  detail: string;          (* "Theorem", "Definition", "Inductive", ... *)
-  kind: int;               (* LSP SymbolKind *)
-  children: toc_element list nullable;
+(* An assumption Print Assumptions lists (see assumptions): the kernel name
+   of what it is about (its full path, whatever is imported; a section
+   variable's name), its kind, and the type of a variable or constant. *)
+type assumption = {
+  name: string;
+  kind: string;
+  ?ty: string option;
 }
 
 (* ------------------------------------------------------------------------ *)
@@ -130,14 +172,27 @@ type set_workspace_response = {
 
 (* Checking documents. start, get_state_at_pos and toc check the sentences
    of [file] up to what they need, in order, keeping the state after each
-   one. [timeout] (seconds) is a budget for the whole
-   request (unbounded when absent). When it runs out, the request fails
-   with code -32004 (a message starting with "Timeout"), the server stays
-   usable, and the sentence being checked is not recorded: a later request
-   checks it again. A sentence that hits the memory limit (it grows the heap
+   one. [timeout] (seconds) is a budget for the whole request (unbounded
+   when absent). When it runs out, the request fails with code -32004 (a
+   message starting with "Timeout"), the server stays usable, and the
+   sentence being checked is not recorded: a later request checks it
+   again. A sentence that hits the memory limit (it grows the heap
    by more than PYROCQ_MEMORY_MB, default 4096) fails like any other: its
    error is recorded (in the diagnostics of later states) and checking
-   carries on after it. *)
+   carries on after it.
+
+   With [skip_proofs], start and get_state_at_pos may skip the bodies of
+   the proofs before their target, as rocq c -vos does: a proof of a
+   theorem statement (Lemma, Theorem, ..., not universe polymorphic) that
+   ends with Qed or Admitted is parsed, not run, and closed by Admitted,
+   when its body holds only proof steps and queries. In a section, a body
+   that begins with Proof using runs it (the lemma takes those section
+   variables); a body without is checked again when the section ends.
+   The state then has the same statements, with those lemmas admitted
+   (skipped_proofs counts them), and the errors of the skipped bodies are
+   not found. Without skip_proofs, start and get_state_at_pos check again
+   the skipped proofs before their target; check checks all of them; toc,
+   which reads only the syntax, may leave them skipped. *)
 
 (* start: the state right after the statement of [thm] in [file]: the
    first proof of that name. A qualified name ("M.thm") only matches a proof
@@ -147,6 +202,7 @@ type start_params = {
   file: string;
   thm: string;
   ?timeout: float option;
+  ~skip_proofs: bool;
 }
 
 type start_response = state
@@ -176,6 +232,7 @@ type get_state_at_pos_params = {
   file: string;
   position: position;
   ?timeout: float option;
+  ~skip_proofs: bool;
 }
 
 type get_state_at_pos_response = state
@@ -188,22 +245,81 @@ type get_root_state_params = {
 
 type get_root_state_response = state
 
-(* toc: every declared name of [file] (constructors included), sorted,
-   with the elements that declare it. *)
+(* check: check the sentences of [file] in order, up to its end or until
+   the checked sentences hold [max_errors] errors (unbounded when absent),
+   within [timeout] seconds (unbounded when absent). Sentences the document
+   checked before are not checked again: after an edit, checking resumes at
+   the first changed sentence (see Documents). Running out of time is not
+   an error: the result says how far checking got, and a later request
+   carries on from there. *)
+type check_params = {
+  file: string;
+  ?max_errors: int option;
+  ?timeout: float option;
+}
+
+type check_response = {
+  (* The errors of the sentences checked so far, in order (those checked
+     by earlier requests included). *)
+  diagnostics: diagnostic list;
+  (* Checking reached the end of the file. *)
+  complete: bool;
+  (* The end of the last sentence checked (0, 0 when none). *)
+  checked_upto: position;
+  (* The sentences this request checked. *)
+  checked: checked;
+  (* Present when the request ran out of time before the end of the file:
+     its [range] is the sentence being checked, when known. *)
+  ?interrupted: error_data option;
+}
+
+(* toc: the declarations of [file], in order. A sentence that failed still
+   declares its names. Modules and sections are not listed. *)
 type toc_params = {
   file: string;
   ?timeout: float option;
 }
 
-type toc_response = (string * toc_element list) list
+type toc_response = toc_element list
 
-(* state_hash: a hash of the goals of [st] (all of them, as printed): 62
-   bits of their MD5, so a non-negative int below 2^62. *)
-type state_hash_params = {
+(* stale_libraries: the libraries [st] loaded (Require, directly or not)
+   whose file changed on disk since it loaded them (rewritten, replaced or
+   removed): their names and files. Commands still run on [st] with the
+   libraries as they were, except for their opaque proofs (see the README). *)
+type stale_libraries_params = {
   st: int;
 }
 
-type state_hash_response = int
+type stale_library = {
+  library: string;
+  file: string;
+}
+
+type stale_libraries_response = stale_library list
+
+(* assumptions: what Print Assumptions [name] lists on [st] (by default),
+   [name] resolved as it does; empty when [name] is closed under the global
+   context. Kinds:
+   - "variable": a section variable;
+   - "axiom", "parameter", "context": a constant declared by Axiom (or
+     Hypothesis), Parameter (or Variable), Context, outside a section;
+   - "admitted": a lemma closed by Admitted, or a Conjecture;
+   - "primitive", "symbol": a primitive constant, a rewrite rule symbol;
+   - "positivity", "guard", "type_in_type", "uip",
+     "indices_not_mattering", and since Rocq 9.4 "unchecked_eliminations",
+     "impredicative_set", "unchecked_opaque", "unreachable_opaque": an
+     inductive or constant that Rocq accepted without that check, or on
+     that unsafe rule (no type, but for "unreachable_opaque": an opaque
+     constant whose body could not be read).
+   On a state from skip_proofs, the skipped lemmas are "admitted".
+   [timeout]: as for run. *)
+type assumptions_params = {
+  st: int;
+  name: string;
+  ?timeout: float option;
+}
+
+type assumptions_response = assumption list
 
 (* release: let the server free these states. *)
 type release_params = {

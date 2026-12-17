@@ -21,7 +21,12 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .protocol import (
+    Assumption,
+    AssumptionsParams,
+    CheckParams,
+    CheckResponse,
     Error,
+    ErrorData,
     GetRootStateParams,
     GetStateAtPosParams,
     Goal,
@@ -33,9 +38,10 @@ from .protocol import (
     ReleaseParams,
     RunParams,
     SetWorkspaceParams,
+    StaleLibrariesParams,
+    StaleLibrary,
     StartParams,
     State,
-    StateHashParams,
     TocElement,
     TocParams,
 )
@@ -45,7 +51,7 @@ from .routes import ROUTES, Method
 ROCQ_ERROR = -32003
 TIMEOUT = -32004  # a request ran out of time inside the server
 THEOREM_NOT_FOUND = -32006
-MEMORY_LIMIT = -32007  # a command of run hit the memory limit (PYROCQ_MEMORY_MB)
+MEMORY_LIMIT = -32007  # run or assumptions hit the memory limit (PYROCQ_MEMORY_MB)
 UNKNOWN_STATE = -32001
 INVALID_PARAMS = -32602  # e.g. a missing file, an invalid project file
 CLIENT_TIMEOUT = -33000
@@ -60,12 +66,19 @@ _generations = itertools.count(1)
 
 
 class RocqError(Exception):
-    """An error reported by the server (or by the client for timeouts)."""
+    """An error reported by the server (or by the client for timeouts).
 
-    def __init__(self, code: int, message: str):
+    *data* is what the server adds to some errors (see :class:`ErrorData`):
+    where :meth:`Pyrocq.run` locates the error in its command, the
+    sentence a document request was checking when its budget ran out, and
+    what Rocq was doing then.  ``None`` when the server added nothing.
+    """
+
+    def __init__(self, code: int, message: str, data: Optional[ErrorData] = None):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.data = data
 
     def __repr__(self) -> str:
         return f"RocqError({self.code}, {self.message!r})"
@@ -111,15 +124,12 @@ class Pyrocq:
         it implicitly.  States of the previous server are then refused."""
         if self.process is not None and self.process.poll() is None:
             return
-        cmd = [self.server or find_server()]
-        if self.workspace:
-            cmd += ["--workspace", self.workspace]
         self.process = subprocess.Popen(
-            cmd,
+            [self.server or find_server()],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            cwd=self.workspace,
+            cwd=self.workspace,  # the server's default workspace
             # Own process group: a client can kill the server and its children with os.killpg.
             start_new_session=True,
         )
@@ -194,7 +204,7 @@ class Pyrocq:
                 break
         if "error" in resp:
             err = Error.from_json(resp["error"])
-            raise RocqError(err.code, err.message)
+            raise RocqError(err.code, err.message, err.data)
         return resp["result"]
 
     def call(self, method: Method, params: Any, timeout: Optional[float] = None) -> Any:
@@ -245,14 +255,14 @@ class Pyrocq:
         """Server and Rocq versions, and the workspace in use."""
         return self.call(Method.INITIALIZE, InitializeParams(workspace=self.workspace))
 
-    def set_workspace(self, dir: str, debug: bool = False) -> list[str]:
+    def set_workspace(self, dir: str) -> list[str]:
         """Use the load path of *dir*'s project file for the files under
         *dir* (and for files outside every workspace set so far).  States of
         other workspaces stay valid.  Returns the warnings reading the
         project file gave (e.g. unknown arguments, which are ignored)."""
         self.workspace = str(Path(dir).resolve())
         if self.process is None and self.generation == 0:
-            self.connect()  # first use: start the server with --workspace
+            self.connect()  # first use: start the server in *dir*
         # Also on first use, so that an invalid project file raises here.
         params = SetWorkspaceParams(dir=self.workspace)
         return self.call(Method.SET_WORKSPACE, params).warnings
@@ -263,11 +273,22 @@ class Pyrocq:
         budget inside the server: a little longer than the server."""
         return None if timeout is None else timeout + 5.0
 
-    def start(self, file: str, thm: str, timeout: Optional[float] = None) -> State:
+    def start(
+        self,
+        file: str,
+        thm: str,
+        timeout: Optional[float] = None,
+        skip_proofs: bool = False,
+    ) -> State:
         """The state right after the statement of *thm* in *file*.
         *timeout* bounds the checking of *file* inside the server (TIMEOUT
-        error); the client waits a little longer before giving up."""
-        params = StartParams(file=self._file(file), thm=thm, timeout=timeout)
+        error); the client waits a little longer before giving up.  With
+        *skip_proofs*, the proofs before *thm* may be skipped, as
+        ``rocq c -vos`` does (their lemmas are admitted in the state: see
+        ``State.skipped_proofs``)."""
+        params = StartParams(
+            file=self._file(file), thm=thm, timeout=timeout, skip_proofs=skip_proofs
+        )
         return self._state(self.call(Method.START, params, self._wait(timeout)))
 
     def run(self, state: State, cmd: str, timeout: Optional[float] = None) -> State:
@@ -289,14 +310,20 @@ class Pyrocq:
         return r.goals if r else []
 
     def get_state_at_pos(
-        self, file: str, line: int, character: int, timeout: Optional[float] = None
+        self,
+        file: str,
+        line: int,
+        character: int,
+        timeout: Optional[float] = None,
+        skip_proofs: bool = False,
     ) -> State:
         """The state after the sentence at (0-based) *line*/*character*.
-        *timeout*: as for :meth:`start`."""
+        *timeout*, *skip_proofs*: as for :meth:`start`."""
         params = GetStateAtPosParams(
             file=self._file(file),
             position=Position(line=line, character=character),
             timeout=timeout,
+            skip_proofs=skip_proofs,
         )
         return self._state(
             self.call(Method.GET_STATE_AT_POS, params, self._wait(timeout))
@@ -309,19 +336,45 @@ class Pyrocq:
         params = GetRootStateParams(file=self._file(file))
         return self._state(self.call(Method.GET_ROOT_STATE, params, timeout))
 
-    def toc(
-        self, file: str, timeout: Optional[float] = None
-    ) -> list[tuple[str, list[TocElement]]]:
-        """Every declared name of *file*, with the elements that declare it.
-        *timeout*: as for :meth:`start`."""
+    def check(
+        self,
+        file: str,
+        max_errors: Optional[int] = None,
+        timeout: Optional[float] = None,
+    ) -> CheckResponse:
+        """Check *file* up to its end, or until its checked sentences hold
+        *max_errors* errors.  Sentences checked by earlier requests are not
+        checked again.  Running out of *timeout* is not an error: the
+        result says how far checking got (``interrupted``, ``checked_upto``)."""
+        params = CheckParams(
+            file=self._file(file), max_errors=max_errors, timeout=timeout
+        )
+        return self.call(Method.CHECK, params, self._wait(timeout))
+
+    def toc(self, file: str, timeout: Optional[float] = None) -> list[TocElement]:
+        """The declarations of *file*, in order (constructors and fields as
+        children of their inductive).  *timeout*: as for :meth:`start`."""
         params = TocParams(file=self._file(file), timeout=timeout)
         return self.call(Method.TOC, params, self._wait(timeout))
 
-    def state_hash(self, state: State, timeout: Optional[float] = None) -> int:
-        """A hash of the goals of *state*."""
+    def stale_libraries(
+        self, state: State, timeout: Optional[float] = None
+    ) -> list[StaleLibrary]:
+        """The libraries *state* loaded whose file changed on disk since
+        (rebuilt, replaced or removed), by any process."""
         return self.call(
-            Method.STATE_HASH, StateHashParams(st=self._st(state)), timeout
+            Method.STALE_LIBRARIES, StaleLibrariesParams(st=self._st(state)), timeout
         )
+
+    def assumptions(
+        self, state: State, name: str, timeout: Optional[float] = None
+    ) -> list[Assumption]:
+        """What ``Print Assumptions`` *name* lists on *state*: the kernel name
+        of each assumption (its full path, whatever *state* imports), its
+        kind (see ``protocol.atd``) and type; empty when *name* is closed
+        under the global context.  *timeout*: as for :meth:`run`."""
+        params = AssumptionsParams(st=self._st(state), name=name, timeout=timeout)
+        return self.call(Method.ASSUMPTIONS, params, self._wait(timeout))
 
     def release(self, states: list[State]) -> None:
         """Let the server free *states*."""

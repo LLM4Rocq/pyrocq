@@ -1,5 +1,6 @@
 (* Thin layer over the rocq-runtime API: initialisation, parsing, guarded
-   execution of one sentence against an explicit state, and goal views.
+   execution of one sentence against an explicit state, goal views and
+   assumptions.
    Every function takes the state it works on explicitly; the global Rocq
    state is only a scratch area. Workspaces are in [Project], loaded
    libraries in [Libraries]. *)
@@ -200,20 +201,44 @@ let () =
                  memory_limit_mb))
     | _ -> None)
 
+(* Whether the alarm of the current budget fired. Before 9.2 a Rocq timeout
+   nested in the sentence (the Timeout command or tactic) also escapes as
+   Control.Timeout: without the alarm, it is an error of the sentence. *)
+let budget_fired = ref false
+
+(* [Some (f ())], or None when [secs] elapsed: like Rocq's Control.timeout,
+   but recording that the alarm is ours. *)
+let with_timeout secs f =
+  let handler _ =
+    budget_fired := true;
+    raise Control.Timeout
+  in
+  Memprof_limits.Masking.with_resource
+    ~acquire:(fun () ->
+        let old = Sys.signal Sys.sigalrm (Sys.Signal_handle handler) in
+        ignore (Unix.setitimer Unix.ITIMER_REAL { it_interval = 0.; it_value = secs });
+        old)
+    ()
+    ~release:(fun old ->
+        ignore (Unix.setitimer Unix.ITIMER_REAL { it_interval = 0.; it_value = 0. });
+        Sys.set_signal Sys.sigalrm old)
+    ~scope:(fun _ -> try Some (f ()) with Control.Timeout when !budget_fired -> None)
+
 (* [f ()] under the memory limit and, when given, what is left of the
    budget (at least 50ms, so that a sentence always gets a chance). *)
 let guarded ?budget f =
   Memprof_limits.set_global_memory_limit (heap_kib () + (memory_limit_mb * 1024));
+  budget_fired := false;
   let timeout = Option.map (fun b -> Float.max 0.05 (b.deadline -. Unix.gettimeofday ())) budget in
   let task () =
     try Ok (f ()) with
-    | Control.Timeout -> raise Control.Timeout
+    | Control.Timeout when !budget_fired -> raise Control.Timeout
     | e when not (Memprof_limits.is_interrupted ()) -> Error (Exninfo.capture e)
   in
   let timed () =
     match timeout with
     | None -> Some (task ())
-    | Some t -> Compat.timeout t task
+    | Some t -> with_timeout t task
   in
   match Memprof_limits.limit_global_memory timed with
   | Ok (Some (Error (Out_of_memory, _))) | Error _ -> Error (Exninfo.capture Memory_limit)
@@ -227,7 +252,7 @@ let guarded ?budget f =
    time can succeed. A sentence over the memory limit is not interrupted:
    it fails, like any sentence Rocq rejects. *)
 let interrupted ((e, _) : Exninfo.iexn) =
-  match e with Timed_out _ | Control.Timeout -> true | _ -> false
+  match e with Timed_out _ -> true | Control.Timeout -> !budget_fired | _ -> false
 
 (* True when [exec] failed because the sentence hit the memory limit. *)
 let memory_exceeded ((e, _) : Exninfo.iexn) = match e with Memory_limit -> true | _ -> false
@@ -327,6 +352,71 @@ let goals st =
         stack = List.map (fun (l, r) -> (pr l, pr r)) d.stack;
         shelf = pr (Evd.shelf d.sigma);
         given_up = pr (Evar.Set.elements (Evd.given_up d.sigma)) }
+
+(* ------------------------------------------------------------------------ *)
+(* Assumptions                                                              *)
+
+(* The kernel name of [gr]: its full path, whatever is imported. *)
+let kernel_name env (gr : Names.GlobRef.t) =
+  let in_block m f =
+    match Environ.lookup_mind m env with
+    | mib -> Names.ModPath.to_string (Names.MutInd.modpath m) ^ "." ^ Names.Id.to_string (f mib)
+    | exception Not_found -> Names.MutInd.to_string m
+  in
+  match gr with
+  | VarRef id -> Names.Id.to_string id
+  | ConstRef c -> Names.Constant.to_string c
+  | IndRef (m, i) -> in_block m (fun mib -> mib.mind_packets.(i).mind_typename)
+  | ConstructRef ((m, i), j) -> in_block m (fun mib -> mib.mind_packets.(i).mind_consnames.(j - 1))
+
+(* How a constant without body was declared: Admitted declares an
+   assumption, as Conjecture does. *)
+let constant_kind env kn =
+  match Compat.constant_kind env kn with
+  | Decls.IsAssumption Logical -> "axiom"
+  | IsAssumption Definitional -> "parameter"
+  | IsAssumption Context -> "context"
+  | IsAssumption Conjectural -> "admitted"
+  | IsPrimitive -> "primitive"
+  | IsSymbol -> "symbol"
+  | IsDefinition _ | IsProof _ | (exception Not_found) -> "axiom"
+
+(* What Print Assumptions [name] lists on [st], by default: (kernel name,
+   kind, type) (see protocol.atd), within [budget] when given. *)
+let assumptions ?budget st name =
+  let r =
+    guarded ?budget (fun () ->
+        Vernacstate.unfreeze_full_state st;
+        Libraries.sync_libraries ();
+        let env = Global.env () in
+        let sigma = Evd.from_env env in
+        let gr = Smartlocate.global_with_alias (Libnames.qualid_of_string name) in
+        let transparent = Conv_oracle.get_transp_state (Environ.oracle env) in
+        let access = Library.indirect_accessor [@warning "-3"] in
+        let pr t =
+          try Some (pp_to_string (Printer.pr_ltype_env env sigma t))
+          with e when CErrors.noncritical e -> None
+        in
+        let flag kind gr = Some (kernel_name env gr, kind, None) in
+        let assumption (o : Printer.context_object) t =
+          match o with
+          | Variable id -> Some (Names.Id.to_string id, "variable", pr t)
+          | Axiom (Constant kn, _) -> Some (Names.Constant.to_string kn, constant_kind env kn, pr t)
+          | Axiom (Positive m, _) -> flag "positivity" (IndRef (m, 0))
+          | Axiom (Guarded gr, _) -> flag "guard" gr
+          | Axiom (TypeInType gr, _) -> flag "type_in_type" gr
+          | Axiom (UIP m, _) -> flag "uip" (IndRef (m, 0))
+          | o ->
+            Option.map
+              (fun (kind, gr, t) -> (kernel_name env gr, kind, Option.bind t pr))
+              (Compat.more_assumptions env o t)
+        in
+        List.filter_map
+          (fun (o, t) -> assumption o t)
+          (Printer.ContextObjectMap.bindings (Compat.assumptions access transparent gr)))
+  in
+  (match r with Ok _ -> () | Error _ -> Vernacstate.Interp.invalidate_cache ());
+  r
 
 (* ------------------------------------------------------------------------ *)
 (* Recovery helpers (coq-lsp's rules for errors inside a document)          *)
