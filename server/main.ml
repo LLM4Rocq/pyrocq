@@ -9,7 +9,7 @@
 module P = Protocol_t
 module J = Protocol_j
 
-let version = "0.1.1"
+let version = "0.2.0"
 
 let proto_in, proto_out =
   let i = Unix.dup ~cloexec:true Unix.stdin
